@@ -1,0 +1,146 @@
+@import url('https://fonts.googleapis.com/css2?family=Poppins:wght@400;600;700&display=swap');
+
+/* Page background and base font */
+.addbooks-page {
+  background: #f5f6fa; /* requested light grey */
+  font-family: 'Poppins', system-ui, -apple-system, 'Segoe UI', Roboto, 'Helvetica Neue', Arial;
+  -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
+  padding: 28px;
+}
+
+/* Center container */
+.addbooks-container {
+  margin: 0 auto;
+  max-width: 900px;
+}
+
+/* Card containing the form */
+.addbooks-card {
+  box-shadow: 0 2px 10px rgba(0,0,0,0.1);
+  border-radius: 12px;
+  padding: 20px;
+  margin-bottom: 30px;
+}
+
+.addbooks-card h1 {
+  color: #1e3a8a; /* dark blue */
+  font-weight: 700;
+  font-size: 1.6rem;
+  text-align: center;
+}
+
+/* Inputs and select styles */
+.addbooks-card input[type="text"],
+.addbooks-card input[type="number"],
+.addbooks-card select,
+.addbooks-card textarea {
+  width: 100%;
+  padding: 10px;
+  border-radius: 8px;
+  border: 1px solid #ccc;
+  outline: none;
+  transition: border-color 180ms ease, box-shadow 180ms ease;
+  box-sizing: border-box;
+}
+
+.addbooks-card input:focus,
+.addbooks-card select:focus,
+.addbooks-card textarea:focus {
+  border-color: #6366f1; /* indigo */
+  box-shadow: 0 0 0 4px rgba(99,102,241,0.08);
+}
+
+.addbooks-card label {
+  display: block;
+  margin-bottom: 6px;
+  font-size: 0.95rem;
+}
+
+.addbooks-card .field { margin-bottom: 12px; }
+
+/* Add Book button */
+.addbooks-card .btn-add {
+  background: #4f46e5; /* purple */
+  color: #fff;
+  padding: 10px 20px;
+  border-radius: 10px;
+  border: none;
+  font-weight: 600;
+  cursor: pointer;
+  transition: background 120ms ease, transform 120ms ease;
+}
+.addbooks-card .btn-add:hover { background: #4338ca; transform: translateY(-2px); }
+
+/* Books table card */
+.books-card {
+  width: 100%;
+  background: #fff;
+  border-radius: 12px;
+  box-shadow: 0 2px 10px rgba(0,0,0,0.06);
+  padding: 12px;
+}
+
+/* toolbar above the table with filter aligned right */
+.table-toolbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+}
+
+.filter-container { display: flex; align-items: center; gap: 10px; }
+.filter-label { font-weight: 700; color: #1e3a8a; font-size: 0.95rem; }
+.filter-select {
+  padding: 8px 10px;
+  border-radius: 8px;
+  border: 1px solid #d1d5db; /* light gray */
+  background: white;
+  transition: border-color 160ms ease, box-shadow 160ms ease;
+}
+.filter-select:hover, .filter-select:focus {
+  border-color: #6366f1;
+  box-shadow: 0 0 0 4px rgba(99,102,241,0.06);
+  outline: none;
+}
+
+/* Sync button styling */
+/* removed sync button styles (sync feature deprecated) */
+
+.books-card table { width: 100%; border-collapse: collapse; }
+.books-card thead th {
+  background: #eef2ff; /* light blue */
+  font-weight: 700;
+  padding: 10px 15px;
+  text-align: left;
+  color: #0f172a;
+}
+
+.books-card tbody td {
+  padding: 10px 15px;
+  border-top: 1px solid #f1f5f9;
+  color: #0f172a;
+}
+
+.books-card tbody tr:hover { background: #f9fafb; }
+
+/* Action buttons */
+.btn-edit {
+  background: #3b82f6; color: #fff; padding: 5px 10px; border-radius: 8px; border: none; cursor: pointer; font-size: 0.9rem;
+}
+.btn-edit:hover { background: #2563eb; }
+
+.btn-delete {
+  background: #ef4444; color: #fff; padding: 5px 10px; border-radius: 8px; border: none; cursor: pointer; font-size: 0.9rem;
+}
+.btn-delete:hover { background: #dc2626; }
+
+/* Modal override for edit popup */
+.fixed.inset-0.z-40 {
+  z-index: 60;
+}
+
+/* Responsive: stack fields on small screens */
+@media (max-width: 640px) {
+  .addbooks-card { padding: 16px; }
+  .books-card { padding: 10px; }
+}

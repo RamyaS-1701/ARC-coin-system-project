@@ -1,0 +1,333 @@
+/* Reset and base styling */
+body, html {
+  margin: 0;
+  padding: 0;
+  font-family: 'Segoe UI', 'Roboto', sans-serif;
+  background: linear-gradient(135deg, #667eea 0%, #764ba2 100%);
+  min-height: 100vh;
+}
+
+.login-container {
+  display: flex;
+  height: calc(100vh - 80px);
+  gap: 0;
+  background: white;
+}
+
+/* ===== Left Panel ===== */
+.left-panel {
+  width: 50%;
+  background: linear-gradient(135deg, #f5f7fa 0%, #c3cfe2 100%);
+  padding: 40px 30px;
+  box-sizing: border-box;
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  align-items: flex-start;
+  border-radius: 20px 0 0 20px;
+  box-shadow: -10px 0 30px rgba(0, 0, 0, 0.1);
+}
+
+.logo-box {
+  width: 100px;
+  height: 100px;
+  background: white;
+  border-radius: 15px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 3rem;
+  margin-bottom: 20px;
+  box-shadow: 0 8px 20px rgba(0, 0, 0, 0.15);
+  transition: all 0.3s ease;
+}
+
+.logo-box:hover {
+  transform: translateY(-5px);
+  box-shadow: 0 12px 30px rgba(0, 0, 0, 0.2);
+}
+
+.left-panel h1 {
+  margin: 10px 0 5px;
+  font-size: 24px;
+  font-weight: 700;
+  color: #0a2d56;
+  letter-spacing: 0.5px;
+}
+
+.left-panel p {
+  margin: 5px 0;
+  font-size: 13px;
+  color: #4a5568;
+  line-height: 1.6;
+}
+
+.notice-box {
+  background: white;
+  margin-top: 30px;
+  padding: 20px;
+  box-shadow: 0 10px 30px rgba(0, 0, 0, 0.12);
+  border-radius: 15px;
+  border-left: 5px solid #0a2d56;
+  transition: all 0.3s ease;
+  width: 100%;
+  max-width: 340px;
+}
+
+.notice-box:hover {
+  box-shadow: 0 15px 40px rgba(0, 0, 0, 0.18);
+  transform: translateY(-3px);
+}
+
+.notice-box h3 {
+  margin: 0 0 8px;
+  font-size: 16px;
+  font-weight: 700;
+  color: #0a2d56;
+  letter-spacing: 0.3px;
+}
+
+.notice-box p {
+  margin: 0;
+  color: #4a5568;
+  font-size: 12px;
+  line-height: 1.5;
+}
+
+/* ===== Right Panel ===== */
+.right-panel {
+  width: 50%;
+  background: linear-gradient(135deg, #0a2d56 0%, #0d3b66 100%);
+  color: white;
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  padding: 40px 30px;
+  box-sizing: border-box;
+  align-items: center;
+  text-align: center;
+  border-radius: 0 20px 20px 0;
+  position: relative;
+  overflow: hidden;
+}
+
+.right-panel::before {
+  content: '';
+  position: absolute;
+  top: -50%;
+  right: -50%;
+  width: 200%;
+  height: 200%;
+  background: radial-gradient(circle, rgba(255,255,255,0.05) 1px, transparent 1px);
+  background-size: 50px 50px;
+  animation: slide 20s linear infinite;
+  pointer-events: none;
+}
+
+@keyframes slide {
+  0% {
+    transform: translate(0, 0);
+  }
+  100% {
+    transform: translate(50px, 50px);
+  }
+}
+
+.right-panel > * {
+  position: relative;
+  z-index: 1;
+}
+
+/* ===== Librarian Icon ===== */
+.librarian-icon {
+  width: 80px;
+  height: 80px;
+  margin-bottom: 20px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 3rem;
+  border-radius: 50%;
+  background-color: rgba(255, 255, 255, 0.15);
+  box-shadow: 0 8px 32px rgba(31, 38, 135, 0.37);
+  backdrop-filter: blur(4px);
+  border: 2px solid rgba(255, 255, 255, 0.25);
+  transition: all 0.3s ease;
+}
+
+.librarian-icon:hover {
+  transform: scale(1.1) rotate(5deg);
+  box-shadow: 0 12px 40px rgba(31, 38, 135, 0.5);
+}
+
+/* ===== Form ===== */
+.right-panel h2 {
+  font-size: 28px;
+  margin-bottom: 20px;
+  font-weight: 700;
+  letter-spacing: 0.5px;
+  text-shadow: 0 2px 4px rgba(0, 0, 0, 0.1);
+  color: #ffffff;
+}
+
+.login-form {
+  display: flex;
+  flex-direction: column;
+  width: 100%;
+  max-width: 340px;
+}
+
+.login-form label {
+  margin: 12px 0 6px;
+  font-size: 12px;
+  text-align: left;
+  font-weight: 600;
+  letter-spacing: 0.3px;
+  text-transform: uppercase;
+  color: rgba(255, 255, 255, 0.9);
+}
+
+.login-form input {
+  padding: 12px 14px;
+  margin-bottom: 12px;
+  border: 2px solid #0a2d56;
+  border-radius: 10px;
+  background: #f5f5f5;
+  color: #0a2d56;
+  font-size: 14px;
+  transition: all 0.3s ease;
+}
+
+.login-form input::placeholder {
+  color: #999999;
+}
+
+.login-form input:focus {
+  outline: none;
+  border-color: #667eea;
+  background: #ffffff;
+  box-shadow: 0 0 8px rgba(102, 126, 234, 0.4);
+}
+
+.login-form input:hover {
+  border-color: #0a2d56;
+  background: #ffffff;
+}
+
+.login-form button {
+  padding: 12px 24px;
+  margin-top: 15px;
+  border: none;
+  border-radius: 10px;
+  background: linear-gradient(135deg, #667eea 0%, #764ba2 100%);
+  color: white;
+  font-size: 14px;
+  font-weight: 700;
+  cursor: pointer;
+  transition: all 0.3s ease;
+  text-transform: uppercase;
+  letter-spacing: 1px;
+  box-shadow: 0 8px 20px rgba(102, 126, 234, 0.4);
+  text-shadow: 0 1px 2px rgba(0, 0, 0, 0.1);
+}
+
+.login-form button:hover:not(:disabled) {
+  transform: translateY(-3px);
+  box-shadow: 0 12px 30px rgba(102, 126, 234, 0.6);
+}
+
+.login-form button:active:not(:disabled) {
+  transform: translateY(-1px);
+}
+
+.login-form button:disabled {
+  opacity: 0.6;
+  cursor: not-allowed;
+}
+
+.error-message {
+  color: #fecaca;
+  font-size: 13px;
+  margin-top: 12px;
+  padding: 12px 15px;
+  background: rgba(255, 107, 107, 0.1);
+  border-radius: 8px;
+  border-left: 3px solid #fecaca;
+  text-align: left;
+  animation: slideDown 0.3s ease;
+}
+
+.back-link {
+  margin-top: 20px;
+  text-align: center;
+}
+
+.back-link a {
+  color: rgba(255, 255, 255, 0.8);
+  text-decoration: none;
+  font-size: 14px;
+  transition: all 0.3s ease;
+}
+
+.back-link a:hover {
+  color: white;
+  text-decoration: underline;
+}
+
+@keyframes slideDown {
+  from {
+    opacity: 0;
+    transform: translateY(-10px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+/* ===== Responsive Design ===== */
+@media (max-width: 768px) {
+  .login-container {
+    flex-direction: column;
+    height: auto;
+  }
+
+  .left-panel,
+  .right-panel {
+    width: 100%;
+    border-radius: 0;
+    padding: 40px 20px;
+  }
+
+  .left-panel {
+    border-radius: 20px 20px 0 0;
+  }
+
+  .right-panel {
+    border-radius: 0 0 20px 20px;
+  }
+
+  .login-form {
+    max-width: 100%;
+  }
+
+  .notice-box {
+    max-width: 100%;
+  }
+
+  .logo-box {
+    width: 80px;
+    height: 80px;
+    font-size: 2rem;
+  }
+
+  .librarian-icon {
+    width: 80px;
+    height: 80px;
+    font-size: 2rem;
+  }
+
+  .right-panel h2 {
+    font-size: 24px;
+  }
+}
