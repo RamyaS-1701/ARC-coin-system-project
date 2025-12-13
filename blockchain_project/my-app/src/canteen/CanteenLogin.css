@@ -1,0 +1,10 @@
+/* Simple styling for canteen staff login card */
+
+.canteen-login-wrap { min-height:100vh; display:flex; align-items:center; justify-content:center; padding:1rem; background:#f3f4f6; }
+.canteen-login-card { width:100%; max-width:420px; background:#fff; border-radius:0.5rem; box-shadow:0 6px 20px rgba(2,6,23,0.08); padding:1.25rem; }
+.canteen-login-card h1 { font-size:1.25rem; margin-bottom:0.25rem; }
+.canteen-login-card p { color:#6b7280; font-size:0.95rem; margin-bottom:0.8rem; }
+.canteen-login-card label { font-weight:600; font-size:0.9rem; }
+.canteen-login-card input { width:100%; padding:0.6rem; border:1px solid #e5e7eb; border-radius:0.375rem; margin-top:0.35rem; margin-bottom:0.6rem; }
+.canteen-login-card .error { color:#dc2626; font-size:0.9rem; }
+.canteen-login-card .btn { display:block; width:100%; padding:0.6rem; background:#2563eb; color:white; border-radius:0.375rem; text-align:center; border:none; cursor:pointer; }

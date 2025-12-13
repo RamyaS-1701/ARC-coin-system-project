@@ -329,25 +329,9 @@ body, html {
     font-size: 22px;
   }
 }
-    border-radius: 14px;
-    border-left: 4px solid #0a2d56;
-    transition: all 0.3s ease;
-    width: 100%;
-    max-width: 320px;
-  }
-  background-size: 50px 50px;
-  animation: slide 20s linear infinite;
-  pointer-events: none;
-}
+   
 
-@keyframes slide {
-  0% {
-    transform: translate(0, 0);
-  }
-  .notice-box h3 {
-    margin: 0 0 8px;
-    font-size: 16px;
-}
+
 
 .right-panel > * {
   position: relative;
@@ -369,6 +353,7 @@ body, html {
   backdrop-filter: blur(4px);
   border: 2px solid rgba(255, 255, 255, 0.25);
   transition: all 0.3s ease;
+}
 }
 
 .staff-icon:hover {

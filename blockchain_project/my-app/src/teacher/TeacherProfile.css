@@ -1,0 +1,201 @@
+/* --- Container Layout --- */
+.tp-container {
+  max-width: 1200px;
+  margin: 40px auto;
+  padding: 30px;
+  background: var(--bg);
+  font-family: "Poppins", system-ui, sans-serif;
+  display: flex;
+  gap: 30px; /* Space between profile & timetable */
+  align-items: stretch; /* allow left card to match right height so we can pin events to bottom */
+}
+
+/* --- Profile Card (Left Side) --- */
+.tp-welcome {
+  flex: 0 0 320px; /* Fixed width for left panel */
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  text-align: center;
+  background: var(--card);
+  border-radius: 20px;
+  box-shadow: var(--shadow);
+  padding: 30px 20px;
+  transition: all 0.3s ease;
+}
+.tp-welcome:hover {
+  transform: translateY(-3px);
+  box-shadow: 0 20px 50px rgba(99, 102, 241, 0.25);
+}
+
+/* --- Avatar --- */
+.tp-avatar {
+  width: 130px;
+  height: 130px;
+  border-radius: 50%;
+  border: 4px solid var(--accent);
+  box-shadow: 0 8px 25px rgba(99, 102, 241, 0.3);
+  margin-bottom: 15px;
+}
+
+/* --- Greeting and Info --- */
+.tp-greeting {
+  font-size: 22px;
+  font-weight: 700;
+  color: var(--text-primary);
+  margin-bottom: 5px;
+}
+.tp-sub {
+  color: var(--text-muted);
+  font-size: 14px;
+  margin-bottom: 20px;
+}
+
+/* --- Detail List (Vertical) --- */
+.tp-details {
+  width: 100%;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+/* Make the profile card content span full width and align content left while the avatar remains centered */
+.tp-card { width: 100%; text-align: left; }
+
+/* When placed inside the left panel, push this area to the bottom so My Events appears below details */
+.tp-welcome-bottom { margin-top: auto; width: 100%; }
+.tp-row {
+  display: flex;
+  justify-content: space-between;
+  padding: 10px 14px;
+  background: rgba(255, 255, 255, 0.8);
+  border-radius: 10px;
+  border: 1px solid #e5e9f0;
+}
+.tp-label {
+  font-size: 13px;
+  color: var(--text-muted);
+  text-transform: uppercase;
+}
+.tp-value {
+  font-weight: 600;
+  color: var(--text-primary);
+}
+
+/* --- Timetable Section (Right Side) --- */
+.tp-timetable {
+  flex: 1; /* Takes remaining width */
+  background: var(--card);
+  border-radius: 20px;
+  box-shadow: var(--shadow);
+  padding: 30px;
+}
+.tp-timetable h2 {
+  font-size: 20px;
+  font-weight: 700;
+  color: var(--text-primary);
+  margin-bottom: 20px;
+}
+.tp-empty {
+  text-align: center;
+  color: var(--text-muted);
+  padding: 40px;
+  font-size: 16px;
+}
+
+/* --- Table styles --- */
+.tp-table-wrap{ overflow:auto; border-radius:12px; }
+.tp-table{ width:100%; border-collapse:collapse; background:transparent; }
+.tp-table th, .tp-table td{ padding:12px 14px; border-bottom:1px solid #eef2ff; text-align:left; }
+.tp-table thead th{ background: linear-gradient(180deg,#fbfbff,#ffffff); font-weight:700; color:var(--text-primary); }
+
+.tp-attend{
+  display:inline-block;
+  padding:6px 10px;
+  background:#10b981; /* green */
+  color:white;
+  border-radius:8px;
+  border:0;
+  cursor:pointer;
+  font-weight:600;
+}
+.tp-attend:hover{ transform:translateY(-2px); box-shadow:0 8px 20px rgba(16,185,129,0.18); }
+
+
+/* --- Logout Button --- */
+.tp-actions {
+  margin-top: 25px;
+  width: 100%;
+  display: flex;
+  justify-content: center;
+}
+.tp-logout {
+  background: var(--accent);
+  color: white;
+  padding: 8px 14px; /* reduced padding to make button compact */
+  border-radius: 8px;
+  text-decoration: none;
+  font-weight: 600;
+  display: inline-block;
+  line-height: 1; /* ensure compact height */
+  max-height: 40px;
+  box-shadow: 0 8px 20px rgba(99, 102, 241, 0.25);
+  transition: all 0.18s ease;
+}
+.tp-logout:hover {
+  background: var(--accent-hover);
+  transform: translateY(-2px);
+}
+
+/* Create Event button (left column) */
+.tp-create-event-left{
+  background: #2563eb; /* blue */
+  color: #fff;
+  padding: 8px 14px;
+  border-radius: 8px;
+  border: 0;
+  cursor: pointer;
+  font-weight: 700;
+}
+.tp-create-event-left:hover{ transform: translateY(-2px); box-shadow: 0 8px 20px rgba(37,99,235,0.18); }
+
+/* Modal styles */
+.tp-modal{ position: fixed; left:0; top:0; right:0; bottom:0; background: rgba(0,0,0,0.35); display:flex; align-items:center; justify-content:center; z-index:1200; }
+.tp-modal-content{ background: #ffffff; padding:20px; width:420px; border-radius:12px; box-shadow:0 30px 70px rgba(2,6,23,0.35); display:flex; flex-direction:column; gap:8px; }
+.tp-modal-content h3{ margin:0 0 4px 0; }
+.tp-modal-content label{ font-size:13px; color:var(--text-muted); margin-top:6px; }
+.tp-modal-content input[type="text"], .tp-modal-content input[type="number"], .tp-modal-content input[type="datetime-local"], .tp-modal-content select, .tp-modal-content textarea{ width:100%; padding:8px 10px; border-radius:8px; border:1px solid #e6eef8; background: #ffffff; color: #0b1220; }
+.tp-modal-btn{ padding:8px 12px; border-radius:8px; border:0; cursor:pointer; font-weight:700; }
+.tp-modal-btn.tp-cancel{ background:#f3f4f6; color:#111; }
+.tp-modal-btn.tp-create{ background:var(--accent); color:#fff; }
+.tp-event-msg{ margin-top:8px; padding:8px 10px; border-radius:8px; font-weight:600; }
+.tp-event-msg.success{ background: #ecfdf5; color:#065f46; }
+.tp-event-msg.error{ background:#fef2f2; color:#7f1d1d; }
+
+/* --- Responsive --- */
+@media (max-width: 850px) {
+  .tp-container {
+    flex-direction: column;
+    align-items: center;
+  }
+  .tp-welcome {
+    width: 100%;
+  }
+  .tp-timetable {
+    width: 100%;
+  }
+}
+
+/* Events list */
+.tp-events { margin-top: 18px; width: 100%; background: var(--card); border-radius: 12px; padding: 18px; box-shadow: var(--shadow); }
+.tp-events h2 { text-align: left; margin-bottom: 12px; }
+.tp-events-list { display: flex; flex-direction: column; gap: 12px; }
+.tp-event-card { display:flex; justify-content:space-between; align-items:center; padding:12px; border-radius:10px; background: linear-gradient(180deg, #fff, #fbfbff); border:1px solid #eef2ff; }
+.tp-event-left { display:flex; flex-direction:column; gap:6px; }
+.tp-ev-meta { color: #6b7280; font-size: 13px; }
+.tp-ev-status { color: #374151; font-size: 13px; }
+.tp-event-actions { display:flex; gap:8px; align-items:center; }
+.tp-status-pending { color: #b45309; font-weight:700; }
+.tp-status-approved { color: #065f46; font-weight:700; }
+.tp-status-rejected { color: #7f1d1d; font-weight:700; }
+.tp-note { color:#6b7280; font-size:13px; }
