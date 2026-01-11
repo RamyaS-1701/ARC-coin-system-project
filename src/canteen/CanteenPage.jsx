@@ -60,62 +60,6 @@ export default function CanteenPage() {
     }
   }
 
-  // tamper detection state
-  const [tampered, setTampered] = useState(false);
-  const [chainAmount, setChainAmount] = useState(null);
-  const [tamperReason, setTamperReason] = useState('');
-
-  // check canteen totals against on-chain value (admin endpoint)
-  async function checkCanteenTamper() {
-    try {
-      const res = await fetch(`${API_BASE}/api/admin/canteen/${encodeURIComponent(CANTEEN_ID)}/check-tamper`);
-      if (!res.ok) {
-        console.debug('checkCanteenTamper non-ok', res.status);
-        return;
-      }
-      const j = await res.json();
-      const isTampered = !!j?.tampered;
-      setTampered(isTampered);
-      setChainAmount(typeof j?.chainAmount === 'number' ? j.chainAmount : j?.chainAmount ?? null);
-      if (isTampered) {
-        setTamperReason(`DB: ${j.dbAmount ?? '—'} vs Chain: ${j.chainAmount ?? '—'}`);
-      } else {
-        setTamperReason('');
-      }
-    } catch (e) {
-      console.debug('checkCanteenTamper error', e);
-    }
-  }
-
-  // resync DB value from chain (admin endpoint)
-  async function resyncCanteenFromChain() {
-    try {
-      const res = await fetch(`${API_BASE}/api/admin/canteen/${encodeURIComponent(CANTEEN_ID)}/resync`, { method: 'POST' });
-      if (!res.ok) {
-        const err = await res.json().catch(()=>({ message: 'Resync failed' }));
-        setMessage(err.message || 'Resync failed');
-        setTimeout(()=>setMessage(''), 2000);
-        return;
-      }
-      const j = await res.json();
-      const newAmt = typeof j?.chainAmount === 'number' ? j.chainAmount : j?.chainAmount ?? null;
-      setCanteenAmount(newAmt);
-      setTampered(false);
-      setTamperReason('');
-      setMessage('✔️ Resync Successful: Canteen value restored to the original blockchain amount.');
-      setTimeout(()=>setMessage(''), 3000);
-      // refresh wallet history
-      try { fetchCanteenWalletHistory(); } catch (e) { /* ignore */ }
-    } catch (e) {
-      console.debug('resyncCanteenFromChain error', e);
-      setMessage('Resync failed');
-      setTimeout(()=>setMessage(''), 2000);
-    }
-  }
-
-  // load canteen total and perform tamper check on mount
-  useEffect(()=>{ fetchCanteenAmount(); checkCanteenTamper(); }, []);
-
   // transactions state - WALLET HISTORY (ONLY credit transactions)
   const [walletTransactions, setWalletTransactions] = useState([]);
   // combined canteen transactions (credits + debits)
@@ -246,7 +190,9 @@ export default function CanteenPage() {
   const [fetchedData, setFetchedData] = useState(null);
   const scannerRef = useRef(null);
   const scannerInstanceRef = useRef(null);
+  const scanLockRef = useRef(false); // Lock to prevent duplicate scans during processing
   const [isCharging, setIsCharging] = useState(false);
+  const [weeklyLimitExceeded, setWeeklyLimitExceeded] = useState(false); // Flag to track if weekly limit was exceeded
 
   const API_BASE = import.meta.env.VITE_API_BASE_URL || (import.meta.env.DEV ? 'http://localhost:5000' : `${window.location.protocol}//${window.location.hostname}:5000`);
   // Canteen document id to credit on successful payment. Override with Vite env VITE_CANTEEN_ID
@@ -302,10 +248,9 @@ export default function CanteenPage() {
 
   async function processCanteenPurchase(studentId, itemsTotal, itemsList = buildItemsFromCart()) {
     const amount = Number(itemsTotal || 0);
-    // Tamper check removed - allow transactions to proceed
-    // if (tampered) { setMessage('Security Alert: Canteen value flagged. Cannot process payment.'); return; }
     if (!studentId) { setMessage('Missing student id'); return; }
     if (!amount || amount <= 0) { setMessage('Total must be greater than 0'); return; }
+    
     setIsCharging(true);
     setMessage('Processing payment...');
     try {
@@ -450,6 +395,9 @@ export default function CanteenPage() {
       }
     } catch (e) { /* ignore */ }
 
+    // Reset weekly limit exceeded flag when closing scanner
+    setWeeklyLimitExceeded(false);
+
     if (delay && delay > 0) {
       setTimeout(() => setShowScanner(false), delay);
     } else {
@@ -463,19 +411,20 @@ export default function CanteenPage() {
     setScanning(true);
     setScanSuccess(false);
     setFetchedData(null);
+    setWeeklyLimitExceeded(false);
 
     // load UMD bundle if needed
     if (typeof window.Html5QrcodeScanner === 'undefined') {
       try {
         await new Promise((resolve, reject) => {
           const s = document.createElement('script');
-          // Try multiple sources: proxy (backend serves local), then CDN fallback
-          s.src = '/proxy/html5-qrcode';
+          // Load from node_modules first (available during dev)
+          s.src = '/node_modules/html5-qrcode/html5-qrcode.min.js';
           s.async = true;
           s.onload = () => resolve();
           s.onerror = async () => {
-            // Fallback to CDN if proxy fails (backend not running)
-            console.warn('Proxy failed, falling back to CDN');
+            // Fallback to CDN if node_modules not available (production)
+            console.warn('Local copy unavailable, falling back to CDN');
             const cdn = document.createElement('script');
             cdn.src = 'https://unpkg.com/html5-qrcode@2.3.7/html5-qrcode.min.js';
             cdn.async = true;
@@ -508,19 +457,55 @@ export default function CanteenPage() {
         try { await scanner.clear(); } catch (e) { /* ignore */ }
 
         const studentId = decodedText.trim();
+        setMessage('Processing scan...');
+        
+        // 1. CHECK WEEKLY SCAN LIMIT FIRST - before loading any student details
+        // This prevents progression if the student has already used both scans this week
+        try {
+          const redeemRes = await fetch(`${API_BASE}/api/redeem-educoin`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ studentId, service: 'canteen' })
+          });
+          
+          if (redeemRes.status === 403) {
+            const data = await redeemRes.json();
+            // Weekly limit exceeded - block everything
+            setWeeklyLimitExceeded(true);
+            setMessage(data.message || 'Limit exceeded – weekly scan limit reached. Please try again next week.');
+            setStudent(null);
+            setFetchedData(null);
+            setScanning(false);
+            setScanSuccess(false);
+            setTimeout(() => closeScanner(), 2000);
+            return;
+          } else if (!redeemRes.ok) {
+            setMessage('Error checking weekly limit. Please try again.');
+            setTimeout(() => closeScanner(), 1500);
+            return;
+          }
+        } catch (err) {
+          console.error('Weekly limit check error:', err);
+          setMessage('Network error. Please try again.');
+          setTimeout(() => closeScanner(), 1500);
+          return;
+        }
+        
+        // 2. Only if weekly limit check passes, proceed to fetch student details
         setMessage('Fetching student...');
         const res = await fetch(`${API_BASE}/api/studentdetails/${encodeURIComponent(studentId)}`);
         if (!res.ok) {
           setMessage('Student not found');
-              setTimeout(() => closeScanner(), 1500);
+          setTimeout(() => closeScanner(), 1500);
           return;
         }
         const data = await res.json();
         const name = data.name || '(no name)';
         const dept = data.department || data.dept || '(no dept)';
         const coins = typeof data.coins === 'number' ? data.coins : Number(data.coins || 0);
-        // Hold fetched data and show success highlight
-        setFetchedData({ id: studentId, name, department: dept, coins });
+        // Always include imageUrl in fetchedData and student
+        const studentObj = { id: studentId, name, department: dept, coins, imageUrl: data.imageUrl };
+        setFetchedData(studentObj);
         setMessage('✅ Student loaded');
         setScanning(false);
         setScanSuccess(true);
@@ -537,15 +522,11 @@ export default function CanteenPage() {
           }
         } catch (e) { /* ignore */ }
 
-        // after brief highlight show details and optionally auto-charge
-        setTimeout(async () => {
-          const loaded = fetchedData || { id: studentId, name, department: dept, coins };
-          setStudent(loaded);
+        // after brief highlight show details (do NOT auto-deduct)
+        setTimeout(() => {
+          setStudent(studentObj);
           setScanSuccess(false);
           setFetchedData(null);
-          if (total > 0) {
-            await processCanteenPurchase(loaded.id, total, buildItemsFromCart());
-          }
         }, 1000);
       } catch (err) {
         console.error(err);
@@ -587,7 +568,7 @@ export default function CanteenPage() {
           <div className="mb-3 flex gap-2">
             <input placeholder="Item name" value={newItemName} onChange={(e)=>setNewItemName(e.target.value)} className="border rounded p-2 flex-1" />
             <input placeholder="Price" value={newItemPrice} onChange={(e)=>setNewItemPrice(e.target.value)} type="number" className="border rounded p-2 w-28" />
-            <button disabled={tampered} onClick={addMenuItem} className="px-3 py-2 bg-green-600 text-white rounded">Add</button>
+            <button disabled={false} onClick={addMenuItem} className="px-3 py-2 bg-green-600 text-white rounded">Add</button>
           </div>
 
           <div className="space-y-3">
@@ -623,8 +604,8 @@ export default function CanteenPage() {
                     </>
                   ) : (
                     <>
-                      <button disabled={tampered} onClick={()=>startEdit(item)} className="px-3 py-1 border rounded">Edit</button>
-                      <button disabled={tampered} onClick={()=>deleteItem(item.id)} className="px-3 py-1 bg-red-600 text-white rounded">Delete</button>
+                      <button disabled={false} onClick={()=>startEdit(item)} className="px-3 py-1 border rounded">Edit</button>
+                      <button disabled={false} onClick={()=>deleteItem(item.id)} className="px-3 py-1 bg-red-600 text-white rounded">Delete</button>
                     </>
                   )}
                 </div>
@@ -665,15 +646,36 @@ export default function CanteenPage() {
                     </div>
                   </div>
                 </div>
-                <div className="mt-3 text-sm text-gray-700 scanner-message">{message}</div>
+                <div className="mt-3 text-sm scanner-message">
+                  {message && (
+                    <div className={weeklyLimitExceeded ? 'text-red-700 font-semibold' : 'text-gray-700'}>
+                      {message}
+                    </div>
+                  )}
+                </div>
                         {student && (
                           <div className="mt-3 p-3 bg-gray-50 rounded student-card">
+                            {student.imageUrl && (
+                              <div style={{ display: 'flex', justifyContent: 'center', marginBottom: 12 }}>
+                                <img
+                                  src={student.imageUrl}
+                                  alt="Student"
+                                  style={{ width: 90, height: 90, borderRadius: '50%', objectFit: 'cover', border: '2px solid #e5e7eb' }}
+                                />
+                              </div>
+                            )}
                             <div className="name">{student.name}</div>
                             <div className="dept text-sm text-gray-500">{student.department}</div>
                             <div className="mt-3">
-                              <button disabled={isCharging || total<=0 || tampered} onClick={async () => {
-                                await processCanteenPurchase(student.id, total, buildItemsFromCart());
-                              }} className={`mt-2 px-3 py-1 rounded ${isCharging || tampered ? 'bg-gray-300 text-gray-600' : 'bg-blue-600 text-white'}`}>
+                              <button
+                                disabled={isCharging || total<=0 || weeklyLimitExceeded}
+                                onClick={async () => {
+                                  await processCanteenPurchase(student.id, total, buildItemsFromCart());
+                                  window.alert('Payment confirmed');
+                                }}
+                                className={`mt-2 px-3 py-1 rounded ${isCharging || weeklyLimitExceeded ? 'bg-gray-300 text-gray-600' : 'bg-blue-600 text-white'}`}
+                                title={weeklyLimitExceeded ? 'Weekly scan limit reached' : 'Confirm this payment'}
+                              >
                                 {isCharging ? 'Processing...' : `Confirm Payment (${total} educoins)`}
                               </button>
                             </div>

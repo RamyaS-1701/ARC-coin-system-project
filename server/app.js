@@ -7,6 +7,8 @@ import adminRoutes from "./routes/admin.js";
 import eventsRouter from './routes/events.js';
 import educoinRouter from './routes/educoinRequests.js';
 import blockchainRouter from './routes/blockchain.js';
+import redeemEducoinRouter from './routes/redeemEducoin.js';
+import canteenTransactionsRouter from './routes/canteenTransactions.js';
 import path from 'path';
 import fs from 'fs';
 import { randomBytes } from 'crypto';
@@ -78,6 +80,55 @@ app.use('/api/educoinRequests', (req, res, next) => {
 
 app.use('/api/educoinRequests', educoinRouter);
 app.use('/api/blockchain', blockchainRouter);
+app.use('/api/redeem-educoin', redeemEducoinRouter);
+app.use('/api/canteen-transactions', canteenTransactionsRouter);
+
+// DEBUG: Check weekly scan limit for a student
+app.get('/api/debug/scans/:studentId/:service', async (req, res) => {
+  try {
+    const { studentId, service } = req.params;
+    
+    // Calculate current week (Monday-Saturday)
+    const now = new Date();
+    const day = now.getDay();
+    let daysToMonday;
+    if (day === 0) daysToMonday = -6;
+    else if (day === 1) daysToMonday = 0;
+    else daysToMonday = 1 - day;
+    
+    const startOfWeek = new Date(now);
+    startOfWeek.setHours(0, 0, 0, 0);
+    startOfWeek.setDate(now.getDate() + daysToMonday);
+    
+    const endOfWeek = new Date(startOfWeek);
+    endOfWeek.setDate(startOfWeek.getDate() + 5);
+    endOfWeek.setHours(23, 59, 59, 999);
+    
+    // Get all scans for this student in this week
+    const EducoinRedemption = (await import('./models/EducoinRedemption.js')).default;
+    const scans = await EducoinRedemption.find({
+      studentId,
+      service,
+      redeemedAt: { $gte: startOfWeek, $lte: endOfWeek }
+    }).sort({ redeemedAt: -1 }).lean();
+    
+    return res.json({
+      success: true,
+      studentId,
+      service,
+      week: {
+        start: startOfWeek.toISOString(),
+        end: endOfWeek.toISOString()
+      },
+      scanCount: scans.length,
+      scans: scans.map(s => ({ id: s._id, service: s.service, redeemedAt: s.redeemedAt })),
+      message: `${scans.length}/2 scans this week`
+    });
+  } catch (err) {
+    console.error('[debug/scans] Error:', err);
+    return res.status(500).json({ success: false, message: err.message });
+  }
+});
 
 // Canteen staff login: checks the `canteen` collection in the DB for a matching id/password
 app.post('/api/canteen/login', async (req, res) => {
@@ -807,8 +858,6 @@ app.post('/api/library/ledger', async (req, res) => {
       amount: absAmt,
       debitAmount: isDebitForStudent ? absAmt : 0,
       creditAmount: absAmt,
-      studentBalanceAfter: studentDoc?.coins,
-      description: description || actionType || 'Library transaction',
       timestamp: ts,
       status: 'completed',
       createdBy: 'library',
@@ -1555,8 +1604,14 @@ app.get('/api/studentdetails/:id', async (req, res) => {
     const student = await Student.findOne({ $or: orConditions }).lean();
     if (!student) return res.status(404).json({ success: false, message: 'Student not found' });
 
-    // Map fields to the simple shape the frontend expects (include coins)
-    return res.json({ success: true, name: student.name || '', department: student.dept || '', coins: student.coins || 0 });
+    // Map fields to the simple shape the frontend expects (include coins and imageUrl)
+    return res.json({
+      success: true,
+      name: student.name || '',
+      department: student.dept || '',
+      coins: student.coins || 0,
+      imageUrl: student.imageUrl || ''
+    });
   } catch (err) {
     console.error('Error in /api/studentdetails/:id', err);
     return res.status(500).json({ success: false, message: 'Server error' });
@@ -1709,13 +1764,63 @@ app.post('/api/stationary/checkout', async (req, res) => {
 });
 
 // POST /confirmPayment
-// Body: { studentId, totalAmount }
+// Body: { studentId, totalAmount, items }
+// ENFORCES STRICT WEEKLY TRANSACTION LIMIT: Maximum 2 transactions per week
 app.post('/confirmPayment', async (req, res) => {
   try {
-    console.log('[confirmPayment] body=', req.body);
+    console.log('[confirmPayment] Incoming request body=', req.body);
     const { studentId, totalAmount } = req.body || {};
     const amt = Number(totalAmount || 0);
-    if (!studentId || !amt || amt <= 0) return res.status(400).json({ success: false, message: 'Invalid studentId or totalAmount' });
+    
+    if (!studentId || !amt || amt <= 0) {
+      console.log('[confirmPayment] Validation failed: invalid studentId or totalAmount');
+      return res.status(400).json({ 
+        success: false, 
+        message: 'Invalid studentId or totalAmount' 
+      });
+    }
+
+    console.log(`\n[confirmPayment] ========== START PAYMENT ==========`);
+    console.log(`[confirmPayment] StudentId: ${studentId}`);
+    console.log(`[confirmPayment] Amount: ${amt}`);
+
+    // ===== CRITICAL ENFORCEMENT: Check weekly limit BEFORE processing payment =====
+    // This is a final safeguard to prevent payment if somehow limit was exceeded
+    // Calculate week range (Monday-Saturday)
+    const today = new Date();
+    const day = today.getDay();
+    const daysToMonday = day === 0 ? -6 : (day === 1 ? 0 : 1 - day);
+    const weekStart = new Date(today);
+    weekStart.setDate(weekStart.getDate() + daysToMonday);
+    weekStart.setHours(0, 0, 0, 0);
+    
+    const weekEnd = new Date(weekStart);
+    weekEnd.setDate(weekEnd.getDate() + 5);
+    weekEnd.setHours(23, 59, 59, 999);
+    
+    const weekTransactionCount = await Transaction.countDocuments({
+      studentRoll: studentId,
+      createdBy: 'stationary',
+      timestamp: { $gte: weekStart, $lte: weekEnd },
+      status: 'completed'
+    });
+
+    console.log(`[confirmPayment] Weekly transaction count verification: ${weekTransactionCount}/2`);
+
+    // HARD BLOCK: Do NOT process payment if limit exceeded
+    if (weekTransactionCount >= 2) {
+      console.log(`[confirmPayment] ❌ HARD BLOCK ENFORCED - Weekly limit exceeded (${weekTransactionCount}/2)`);
+      console.log(`[confirmPayment] Rejecting payment for studentId: ${studentId}`);
+      console.log(`[confirmPayment] ========== END PAYMENT (BLOCKED) ==========\n`);
+      
+      return res.status(403).json({ 
+        success: false, 
+        allowed: false,
+        message: 'Weekly transaction limit exceeded. No payment will be processed. Maximum 2 transactions per week allowed.'
+      });
+    }
+
+    // ===== End critical enforcement =====
 
     // Build flexible match: _id or roll (case-insensitive)
     const orConditions = [];
@@ -1724,13 +1829,24 @@ app.post('/confirmPayment', async (req, res) => {
     orConditions.push({ roll: { $regex: `^${studentId}$`, $options: 'i' } });
 
     // Decrement student's coins only if they have enough
-    const updatedStudent = await Student.findOneAndUpdate({ $or: orConditions, coins: { $gte: amt } }, { $inc: { coins: -amt } }, { new: true }).lean();
+    const updatedStudent = await Student.findOneAndUpdate(
+      { $or: orConditions, coins: { $gte: amt } }, 
+      { $inc: { coins: -amt } }, 
+      { new: true }
+    ).lean();
+    
     if (!updatedStudent) {
       // Determine reason
       const exists = await Student.findOne({ $or: orConditions }).lean();
-      if (!exists) return res.status(404).json({ success: false, message: 'Student not found' });
+      if (!exists) {
+        console.log(`[confirmPayment] Student not found: ${studentId}`);
+        return res.status(404).json({ success: false, message: 'Student not found' });
+      }
+      console.log(`[confirmPayment] Insufficient coins for student: ${studentId}`);
       return res.status(400).json({ success: false, message: 'Insufficient educoins' });
     }
+
+    console.log(`[confirmPayment] ✅ Student coins deducted - New balance: ${updatedStudent.coins}`);
 
     // Credit stationary collection: find an existing stationary document (if any)
     const coll = mongoose.connection.collection('stationary');
@@ -1749,6 +1865,8 @@ app.post('/confirmPayment', async (req, res) => {
       stationaryResult = await coll.findOne({ _id: insertRes.insertedId });
     }
     
+    console.log(`[confirmPayment] ✅ Stationary collection credited`);
+
     // Record stationary transaction and blockchain block
     try {
       const txId = randomBytes(8).toString('hex').toUpperCase();
@@ -1773,6 +1891,8 @@ app.post('/confirmPayment', async (req, res) => {
         meta: { stationaryId: 'stationary' }
       });
 
+      console.log(`[confirmPayment] ✅ Transaction record created`);
+
       try {
         await blockchain.addBlock({
           txID: txId,
@@ -1786,6 +1906,7 @@ app.post('/confirmPayment', async (req, res) => {
           status: '✔ Verified',
           type: 'stationary-purchase'
         });
+        console.log(`[confirmPayment] ✅ Blockchain block added`);
       } catch (e) {
         console.warn('Blockchain addBlock failed (confirmPayment):', e && e.message);
       }
@@ -1794,10 +1915,12 @@ app.post('/confirmPayment', async (req, res) => {
       console.warn('Stationary transaction recording failed (confirmPayment):', e && e.message);
     }
 
-    return res.json({ success: true, message: 'Payment processed', student: updatedStudent, stationary: stationaryResult });
+    console.log(`[confirmPayment] ========== END PAYMENT (SUCCESS) ==========\n`);
+    return res.json({ success: true, message: 'Payment Successful! EduCoins deducted from student and credited to stationary.', student: updatedStudent, stationary: stationaryResult });
   } catch (err) {
-    console.error('Error in /confirmPayment', err);
-    return res.status(500).json({ success: false, message: 'Server error' });
+    console.error('[confirmPayment] ERROR:', err);
+    console.error('[confirmPayment] Stack:', err.stack);
+    return res.status(500).json({ success: false, message: 'Server error: ' + (err.message || 'Unknown error') });
   }
 });
 

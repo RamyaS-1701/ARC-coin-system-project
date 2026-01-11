@@ -89,7 +89,7 @@ const App = () => {
                 fontWeight: "bold",
                 letterSpacing: "0.05em"
               }}>
-                EduCoin System
+                ARC (Academic Reward Credits) System
               </h1>
             </div>
 

@@ -1,4 +1,5 @@
 import React, { useEffect, useState, useCallback } from 'react';
+
 import showToast from '../utils/toast';
 
 const HomePage = () => {
@@ -911,9 +912,99 @@ const HomePage = () => {
                     const sroll = String(student.roll || '').trim();
                     const participant = (ev.participants || []).find(pp => (pp.studentId && String(pp.studentId) === sid) || (pp.roll && String(pp.roll).trim() === sroll));
 
-                    // determine completed state: checked out AND teacher confirmed
-                    const completed = participant && participant.checkedOutAt && String(participant.eduCoinStatus).toLowerCase() === 'confirmed';
 
+                    // Enhanced certificate download conditions
+                    const teacherApproval = participant && (participant.teacherApproval === true || String(participant.eduCoinStatus).toLowerCase() === 'confirmed');
+                    const rewardStatus = (participant && (participant.rewardStatus || '').toLowerCase()) || (String(participant.eduCoinStatus).toLowerCase() === 'confirmed' ? 'credited' : '');
+                    const certificateGenerated = participant && (participant.certificateGenerated === true || String(participant.eduCoinStatus).toLowerCase() === 'confirmed');
+                    const completed = teacherApproval && rewardStatus === 'credited' && certificateGenerated;
+                    const ended = (() => {
+                      const now = new Date();
+                      const start = ev.eventDate ? new Date(ev.eventDate) : null;
+                      const duration = Number(ev.durationMinutes || 0);
+                      const end = start ? new Date(start.getTime() + Math.round(duration * 60000)) : null;
+                      return end ? now > end : (start ? now > start : false);
+                    })();
+                    // Cards are always enabled; only show tick if credited/confirmed/approved
+                    const isCredited = participant && ['credited', 'confirmed', 'approved'].includes(String(participant.eduCoinStatus).toLowerCase());
+                    const disableCard = false;
+
+                    // Certificate download logic
+                    const canDownloadCertificate = completed;
+                    const handleDownloadCertificate = () => {
+                      import('jspdf').then(jsPDFModule => {
+                        const jsPDF = jsPDFModule.default || jsPDFModule.jsPDF;
+                        const width = 693, height = 535;
+                        const doc = new jsPDF({ orientation: 'landscape', unit: 'px', format: [width, height] });
+
+                        // Soft white background
+                        doc.setFillColor(255, 255, 255);
+                        doc.rect(0, 0, width, height, 'F');
+
+                        // Diagonal blue and gold ribbons (top-left, bottom-right)
+                        doc.setDrawColor(0, 0, 128); // deep blue
+                        doc.setFillColor(0, 32, 96);
+                        doc.triangle(0, 0, 0, 90, 120, 0, 'F');
+                        doc.setFillColor(212, 175, 55); // gold
+                        doc.triangle(0, 0, 0, 40, 60, 0, 'F');
+                        doc.setFillColor(0, 32, 96);
+                        doc.triangle(width, height, width, height-90, width-120, height, 'F');
+                        doc.setFillColor(212, 175, 55);
+                        doc.triangle(width, height, width, height-40, width-60, height, 'F');
+
+                        // Thin gold corner lines
+                        doc.setDrawColor(212, 175, 55);
+                        doc.setLineWidth(2);
+                        doc.line(20, 20, 60, 20); doc.line(20, 20, 20, 60); // top-left
+                        doc.line(width-20, 20, width-60, 20); doc.line(width-20, 20, width-20, 60); // top-right
+                        doc.line(20, height-20, 60, height-20); doc.line(20, height-20, 20, height-60); // bottom-left
+                        doc.line(width-20, height-20, width-60, height-20); doc.line(width-20, height-20, width-20, height-60); // bottom-right
+
+                        // Title
+                        doc.setTextColor(24, 36, 72);
+                        doc.setFont('times', 'bold');
+                        doc.setFontSize(44);
+                        doc.text('CERTIFICATE', width/2, 110, { align: 'center' });
+                        doc.setFont('times', 'normal');
+                        doc.setFontSize(20);
+                        doc.text('OF PARTICIPATION', width/2, 140, { align: 'center' });
+
+                        // Subtitle
+                        doc.setFontSize(16);
+                        doc.text('This certificate is awarded to', width/2, 180, { align: 'center' });
+
+                        // Student Name (cursive/script)
+                        doc.setFont('helvetica', 'italic');
+                        doc.setFontSize(36);
+                        doc.setTextColor(24, 36, 72);
+                        doc.text(student.name, width/2, 225, { align: 'center' });
+
+                        // Participation statement
+                        doc.setFont('times', 'normal');
+                        doc.setFontSize(16);
+                        doc.setTextColor(60, 60, 60);
+                        const eventDate = ev.eventDate ? new Date(ev.eventDate).toLocaleDateString() : 'TBD';
+                        const dept = student.department || student.dept || '-';
+                        doc.text(`For successfully participating in ${ev.title} held on ${eventDate} (${dept})`, width/2, 255, { align: 'center' });
+
+                        // Golden seal/badge (use emoji as placeholder)
+                        doc.setFontSize(40);
+                        doc.text('🏅', width/2, height-110, { align: 'center' });
+
+                        // Signature lines
+                        doc.setDrawColor(60, 60, 60);
+                        doc.setLineWidth(1);
+                        doc.line(60, height-80, 220, height-80); // left
+                        doc.line(width-220, height-80, width-60, height-80); // right
+                        doc.setFontSize(14);
+                        doc.setTextColor(60, 60, 60);
+                        doc.text('SIGNATURE', 140, height-60, { align: 'center' });
+                        doc.text('SIGNATURE', width-140, height-60, { align: 'center' });
+
+                        // Save as PDF
+                        doc.save(`Certificate_${ev.title.replace(/\s+/g, '_')}_${student.name.replace(/\s+/g, '_')}.pdf`);
+                      });
+                    };
                     return (
                       <div
                         key={ev._id}
@@ -922,11 +1013,11 @@ const HomePage = () => {
                           padding: 10,
                           borderRadius: 8,
                           border: '1px solid #eef2ff',
-                          cursor: completed ? 'default' : 'pointer',
-                          opacity: completed ? 0.6 : 1,
-                          pointerEvents: completed ? 'none' : 'auto'
+                          cursor: 'pointer',
+                          opacity: 1,
+                          pointerEvents: 'auto'
                         }}
-                        onClick={completed ? undefined : () => openEventModal(ev)}
+                        onClick={() => openEventModal(ev)}
                       >
                         <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
                           <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
@@ -935,7 +1026,7 @@ const HomePage = () => {
                             </span>
                             <strong style={{ fontSize: 15, display: 'flex', alignItems: 'center', gap: 8 }}>
                               {ev.title}
-                              {participant && String(participant.eduCoinStatus).toLowerCase() === 'confirmed' ? (
+                              {isCredited ? (
                                 <span style={{ color: '#16a34a', fontSize: 14, marginLeft: 6 }}>✓</span>
                               ) : null}
                             </strong>
@@ -955,7 +1046,7 @@ const HomePage = () => {
                         </div>
                         {/* Student Send Educoin Request button — only visible when event ended and this student participated and no existing pending/confirmed/rejected status */}
                         {(() => {
-                            try {
+                          try {
                             const p = participant;
                             const now = new Date();
                             const start = ev.eventDate ? new Date(ev.eventDate) : null;
@@ -973,7 +1064,27 @@ const HomePage = () => {
                             if (!showButton) {
                               // if request already sent show a label depending on status
                               if (p && String(p.eduCoinStatus).toLowerCase() === 'pending') return <div style={{ marginTop: 8, color: '#92400e', fontSize: 13 }}>🟡 Request Sent (Waiting for teacher approval)</div>;
-                              if (p && String(p.eduCoinStatus).toLowerCase() === 'confirmed') return <div style={{ marginTop: 8, color: '#065f46', fontSize: 13 }}>✅ Reward Credited</div>;
+                              if (p) {
+                                const isCredited = ['approved', 'confirmed', 'credited'].includes(String(p.eduCoinStatus).toLowerCase());
+                                return (
+                                  <>
+                                    {isCredited ? (
+                                      <>
+                                        <div style={{ marginTop: 8, color: '#065f46', fontSize: 13 }}>✅ Reward Credited</div>
+                                        <button
+                                          style={{ marginTop: 8, background: '#6366f1', color: '#fff', border: 'none', borderRadius: 6, padding: '6px 16px', fontWeight: 600, fontSize: 14, cursor: 'pointer' }}
+                                          onClick={e => { e.stopPropagation(); handleDownloadCertificate(); }}
+                                          title={'Download your certificate'}
+                                        >
+                                          Download Certificate
+                                        </button>
+                                      </>
+                                    ) : (
+                                      <div style={{ marginTop: 8, color: '#92400e', fontSize: 13 }}>🟡 Approval Pending</div>
+                                    )}
+                                  </>
+                                );
+                              }
                               if (p && String(p.eduCoinStatus).toLowerCase() === 'rejected') return <div style={{ marginTop: 8, color: '#991b1b', fontSize: 13 }}>🔴 Request Rejected</div>;
                               return null;
                             }
@@ -1690,7 +1801,8 @@ function InternalMarksBarChart({ marks = {} }){
   const colors = ['#60a5fa', '#fb923c', '#34d399', '#a78bfa', '#f472b6'];
 
   return (
-    <div style={{ width: '100%', overflowX: 'auto' }}>
+    <div style={{ width: '100%', overflowX: 'auto', position: 'relative' }}>
+      {/* Internal Marks Bar Chart */}
       <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 8 }}>
         <div style={{ fontSize: 14, color: '#334155', fontWeight: 600 }}>Internal Marks</div>
         <div style={{ fontSize: 13, color: '#475569' }}>Max marks: <strong style={{ color: '#0f172a' }}>50</strong></div>

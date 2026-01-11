@@ -1,3 +1,4 @@
+
 import express from "express";
 import mongoose from 'mongoose';
 import coinEmitter from '../lib/coinEmitter.js';
@@ -16,7 +17,62 @@ import fs from 'fs';
 
 const router = express.Router();
 
-// coinEmitter is imported from server/lib/coinEmitter.js
+// GET /api/admin/revenue-summary - Aggregate revenue from all sources
+router.get('/revenue-summary', async (req, res) => {
+  try {
+    // Optional filters: date range, month, year
+    const { startDate, endDate, month, year } = req.query;
+    const match = {};
+    if (startDate || endDate) {
+      match.timestamp = {};
+      if (startDate) match.timestamp.$gte = new Date(startDate);
+      if (endDate) match.timestamp.$lte = new Date(endDate);
+    } else if (month && year) {
+      // Filter by month/year
+      const from = new Date(Number(year), Number(month) - 1, 1);
+      const to = new Date(Number(year), Number(month), 1);
+      match.timestamp = { $gte: from, $lt: to };
+    } else if (year) {
+      const from = new Date(Number(year), 0, 1);
+      const to = new Date(Number(year) + 1, 0, 1);
+      match.timestamp = { $gte: from, $lt: to };
+    }
+
+    // Stationery: try both 'stationary' and 'stationery' as createdBy
+    const stationeryTotal = await Transaction.aggregate([
+      { $match: { ...match, createdBy: { $in: ["stationary", "stationery"] } } },
+      { $group: { _id: null, total: { $sum: "$creditAmount" } } }
+    ]).then(r => (r[0]?.total || 0));
+
+    // Canteen: sum walletBalance from all canteen documents
+    let canteenTotal = 0;
+    const canteenDocs = await Canteen.find({});
+    if (canteenDocs && canteenDocs.length > 0) {
+      canteenTotal = canteenDocs.reduce((sum, doc) => sum + (typeof doc.walletBalance === 'number' ? doc.walletBalance : 0), 0);
+    }
+
+    // Library: look for createdBy 'library' or description containing 'library'
+    const libraryTotal = await Transaction.aggregate([
+      { $match: { ...match, $or: [ { createdBy: "library" }, { description: /library/i } ] } },
+      { $group: { _id: null, total: { $sum: "$creditAmount" } } }
+    ]).then(r => (r[0]?.total || 0));
+
+    const grandTotal = stationeryTotal + canteenTotal + libraryTotal;
+
+    res.json({
+      success: true,
+      revenue: {
+        stationery: stationeryTotal,
+        canteen: canteenTotal,
+        library: libraryTotal,
+        grandTotal
+      }
+    });
+  } catch (err) {
+    console.error('Error aggregating revenue summary:', err);
+    res.status(500).json({ success: false, message: 'Server error', details: err.message });
+  }
+});
 
 // configure multer for uploads to server/uploads
 const uploadsDir = path.join(process.cwd(), 'server', 'uploads');
@@ -358,18 +414,33 @@ router.get('/transactions', async (req, res) => {
 router.get('/canteen/:id/check-tamper', async (req, res) => {
   try {
     const { id } = req.params;
-    const coll = mongoose.connection.collection('canteen');
-    const doc = await coll.findOne({ $or: [{ id }, { id: { $regex: `^${id}$`, $options: 'i' } }] });
-    const dbAmount = Number(doc?.amount_credited || 0);
+    if (!id) return res.status(400).json({ success: false, message: 'Missing canteen ID' });
+    
+    console.log(`[check-tamper] Checking tamper for canteen: ${id}`);
+    
+    // Try to find the canteen document using the Canteen model
+    let canteenDoc = await Canteen.findOne({ $or: [{ id }, { id: { $regex: `^${id}$`, $options: 'i' } }] }).lean();
+    
+    if (!canteenDoc) {
+      console.log(`[check-tamper] No canteen document found for ${id}, trying raw collection`);
+      const coll = mongoose.connection.collection('canteen');
+      canteenDoc = await coll.findOne({ $or: [{ id }, { id: { $regex: `^${id}$`, $options: 'i' } }] });
+    }
+    
+    const dbAmount = Number(canteenDoc?.amount_credited || 0);
+    console.log(`[check-tamper] DB canteen document found, amount_credited: ${dbAmount}`);
 
     const txs = await Transaction.find({ createdBy: 'canteen' }).select({ creditAmount: 1 }).lean();
     const chainAmount = (txs || []).reduce((sum, t) => sum + Number(t.creditAmount || 0), 0);
+    console.log(`[check-tamper] Found ${txs?.length || 0} transactions, chainAmount: ${chainAmount}`);
 
     const tampered = Number(dbAmount) !== Number(chainAmount);
+    console.log(`[check-tamper] Tampered: ${tampered} (DB: ${dbAmount}, Chain: ${chainAmount})`);
+    
     return res.json({ success: true, tampered, dbAmount, chainAmount });
   } catch (err) {
-    console.error('check-tamper error:', err);
-    return res.status(500).json({ success: false, message: 'Server error' });
+    console.error('check-tamper error:', err.message, err.stack);
+    return res.status(500).json({ success: false, message: 'Server error', error: err.message });
   }
 });
 
@@ -377,20 +448,31 @@ router.get('/canteen/:id/check-tamper', async (req, res) => {
 router.post('/canteen/:id/resync', async (req, res) => {
   try {
     const { id } = req.params;
-    const coll = mongoose.connection.collection('canteen');
+    if (!id) return res.status(400).json({ success: false, message: 'Missing canteen ID' });
+    
+    console.log(`[resync] Starting resync for canteen: ${id}`);
+    
+    console.log('[resync] Fetching transactions with createdBy=canteen');
     const txs = await Transaction.find({ createdBy: 'canteen' }).select({ creditAmount: 1 }).lean();
+    console.log(`[resync] Found ${txs?.length || 0} transactions`);
+    
     const chainAmount = (txs || []).reduce((sum, t) => sum + Number(t.creditAmount || 0), 0);
+    console.log(`[resync] Calculated chainAmount: ${chainAmount}`);
 
-    const result = await coll.updateOne(
+    console.log(`[resync] Updating canteen document with id: ${id}`);
+    
+    // Try using Canteen model first
+    let result = await Canteen.updateOne(
       { $or: [{ id }, { id: { $regex: `^${id}$`, $options: 'i' } }] },
       { $set: { id, amount_credited: chainAmount } },
       { upsert: true }
     );
-
+    
+    console.log(`[resync] Update result:`, result);
     return res.json({ success: true, chainAmount, result });
   } catch (err) {
-    console.error('resync canteen error:', err);
-    return res.status(500).json({ success: false, message: 'Server error' });
+    console.error('resync canteen error:', err.message, err.stack);
+    return res.status(500).json({ success: false, message: 'Server error', error: err.message });
   }
 });
 

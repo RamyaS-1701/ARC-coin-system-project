@@ -3,6 +3,7 @@ import './CanteenScanner.css';
 
 // Contract (inputs/outputs):
 // - Scans a barcode/QR code using the laptop camera and reads the string (e.g., "STU001").
+// - Checks weekly scan limit (max 2 scans per Monday-Saturday week)
 // - Looks up the document with id === scanned text in `students` collection.
 // - Displays name and department, calls deductEducoins(studentId) to decrement coins.
 // - Shows a success message and auto-clears after 5 seconds to allow next scan.
@@ -11,6 +12,7 @@ export default function CanteenScanner({ open, onClose }) {
   const scannerRef = useRef(null);
   const scannerInstanceRef = useRef(null);
   const scannerStartingRef = useRef(false);
+  const scanLockRef = useRef(false); // Lock to prevent duplicate scans during processing
   const [student, setStudent] = useState(null);
   const [message, setMessage] = useState("");
   const [isProcessing, setIsProcessing] = useState(false);
@@ -18,6 +20,7 @@ export default function CanteenScanner({ open, onClose }) {
   const [scanSuccess, setScanSuccess] = useState(false);
   const [fetchedData, setFetchedData] = useState(null);
   const [paymentAmount, setPaymentAmount] = useState(0);
+  const [weeklyLimitExceeded, setWeeklyLimitExceeded] = useState(false); // Flag to track if limit was exceeded
 
   // API base: prefer explicit env var. In dev force localhost:5000 to avoid
   // accidental routing to the Vite server port.
@@ -76,6 +79,7 @@ export default function CanteenScanner({ open, onClose }) {
     setScanning(false);
     setScanSuccess(false);
     setIsProcessing(false);
+    setWeeklyLimitExceeded(false); // Reset weekly limit flag when closing
     if (typeof onClose === 'function') {
       try { onClose(); } catch (e) { /* ignore */ }
     }
@@ -169,9 +173,13 @@ export default function CanteenScanner({ open, onClose }) {
   const html5QrcodeScanner = new Html5QrcodeScanner("canteen-reader", config, false);
 
     const onScanSuccess = async (decodedText, decodedResult) => {
-      if (isProcessing) return;
+      // Prevent duplicate scans: lock the scan process during the entire flow
+      if (isProcessing || scanLockRef.current) return;
+      
+      scanLockRef.current = true; // Acquire lock
       setIsProcessing(true);
       setMessage("Processing...");
+      setWeeklyLimitExceeded(false);
 
       // Stop scanner UI while processing
       try {
@@ -182,9 +190,46 @@ export default function CanteenScanner({ open, onClose }) {
 
       try {
         const studentId = decodedText.trim();
-
-        // Call backend API to get student details. Use explicit base so Vite dev server
-        // doesn't accidentally route the request to itself (which would 404).
+        
+        // 1. Check weekly scan limit FIRST - before loading any student details
+        // This prevents the system from progressing further if limit is reached
+        let redeemRes;
+        try {
+          redeemRes = await fetch(`${API_BASE}/api/redeem-educoin`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ studentId, service: 'canteen' })
+          });
+        } catch (err) {
+          setMessage('Network error. Please try again.');
+          setIsProcessing(false);
+          scanLockRef.current = false;
+          return;
+        }
+        
+        // Check if weekly limit (2 scans) has been reached
+        if (redeemRes.status === 403) {
+          const data = await redeemRes.json();
+          // Weekly limit exceeded - block everything
+          setWeeklyLimitExceeded(true);
+          setMessage(data.message || 'Limit exceeded – weekly scan limit reached. Please try again next week.');
+          setStudent(null);
+          setFetchedData(null);
+          setIsProcessing(false);
+          setScanning(false);
+          setScanSuccess(false);
+          scanLockRef.current = false;
+          // Keep scanner closed and don't restart - user must manually open again
+          return;
+        } else if (!redeemRes.ok) {
+          setMessage('Redemption error. Please try again.');
+          setIsProcessing(false);
+          scanLockRef.current = false;
+          return;
+        }
+        
+        // 2. Only if weekly limit check passes, proceed to fetch student details
+        // This ensures we only load details if the scan is allowed
         const url = `${API_BASE}/api/studentdetails/${encodeURIComponent(studentId)}`;
         let res;
         try {
@@ -202,6 +247,7 @@ export default function CanteenScanner({ open, onClose }) {
           }
           setTimeout(() => {
             setIsProcessing(false);
+            scanLockRef.current = false;
             startScanner();
           }, 2000);
           return;
@@ -209,8 +255,14 @@ export default function CanteenScanner({ open, onClose }) {
 
         const data = await res.json();
         setApiStatus({ base: API_BASE, last: res.status });
-        // Hold fetched data; show success highlight first then display details
-        setFetchedData({ id: studentId, name: data.name || "(no name)", department: data.department || "(no dept)" });
+        // Hold fetched data; show success highlight first then display details, include imageUrl
+        setFetchedData({
+          id: studentId,
+          name: data.name || "(no name)",
+          department: data.department || "(no dept)",
+          coins: data.coins || 0,
+          imageUrl: data.imageUrl || ''
+        });
 
         setMessage("✅ Student loaded");
         setScanning(false);
@@ -224,10 +276,12 @@ export default function CanteenScanner({ open, onClose }) {
 
         // after brief highlight show details and keep scanner closed
         setTimeout(() => {
-          setStudent(fetchedData || { id: studentId, name: data.name || "(no name)", department: data.department || "(no dept)", coins: data.coins || 0 });
+          setStudent(fetchedData || { id: studentId, name: data.name || "(no name)", department: data.department || "(no dept)", coins: data.coins || 0, imageUrl: data.imageUrl || '' });
           setScanSuccess(false);
           setFetchedData(null);
           setIsProcessing(false);
+          // Release lock after details are displayed
+          scanLockRef.current = false;
           // do not auto-restart the scanner; parent should open again if needed
         }, 750);
       } catch (err) {
@@ -236,6 +290,7 @@ export default function CanteenScanner({ open, onClose }) {
         setMessage(err?.message || "Error processing scan. See console.");
         setTimeout(() => {
           setIsProcessing(false);
+          scanLockRef.current = false;
           startScanner();
         }, 3000);
       }
@@ -296,7 +351,11 @@ export default function CanteenScanner({ open, onClose }) {
           </div>
 
           <div className="mt-4">
-            {message && <div className="text-sm text-green-700">{message}</div>}
+            {message && (
+              <div className={`text-sm ${weeklyLimitExceeded ? 'text-red-700 font-semibold' : 'text-green-700'}`}>
+                {message}
+              </div>
+            )}
             <div className="mt-3">
               <button onClick={() => closeScanner()} className="px-3 py-1 border rounded">Close Scanner</button>
             </div>
@@ -306,6 +365,15 @@ export default function CanteenScanner({ open, onClose }) {
         {student && (
           <div className="mt-4 p-4 bg-white rounded-lg shadow-md">
             <h3 className="text-md font-medium">Student Details</h3>
+            {student.imageUrl && (
+              <div style={{ display: 'flex', justifyContent: 'center', marginBottom: 12 }}>
+                <img
+                  src={student.imageUrl}
+                  alt="Student"
+                  style={{ width: 90, height: 90, borderRadius: '50%', objectFit: 'cover', border: '2px solid #e5e7eb' }}
+                />
+              </div>
+            )}
             <div className="mt-2 text-sm text-gray-700">
               <div><span className="font-semibold">ID:</span> {student.id}</div>
               <div><span className="font-semibold">Name:</span> {student.name}</div>
@@ -315,32 +383,40 @@ export default function CanteenScanner({ open, onClose }) {
 
             <div style={{ marginTop: 12 }}>
               <label style={{ display: 'block', fontSize: 13, marginBottom: 6 }}>Amount to charge (EduCoins)</label>
-              <input type="number" min="1" value={paymentAmount} onChange={(e) => setPaymentAmount(Number(e.target.value || 0))} className="border rounded p-2 w-40" />
+              <input type="number" min="1" value={paymentAmount} onChange={(e) => setPaymentAmount(Number(e.target.value || 0))} className="border rounded p-2 w-40" disabled={weeklyLimitExceeded} />
               <div style={{ marginTop: 10 }}>
-                <button disabled={isProcessing || !paymentAmount || paymentAmount <= 0} onClick={async () => {
-                  try {
-                    setIsProcessing(true);
-                    setMessage('Processing payment...');
-                    const url = `${API_BASE}/api/studentdetails/${encodeURIComponent(student.id)}/deduct`;
-                    const res = await fetch(url, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ amount: paymentAmount, canteenId: undefined }) });
-                    if (!res.ok) {
-                      const js = await res.json().catch(()=>({ message: 'Payment failed' }));
-                      setMessage(js.message || 'Payment failed');
+                {/* Two-step confirmation: only deduct on button click */}
+                {/* Disable payment button if weekly limit was exceeded */}
+                <button
+                  disabled={isProcessing || !paymentAmount || paymentAmount <= 0 || weeklyLimitExceeded}
+                  onClick={async () => {
+                    if (!window.confirm('Are you sure you want to confirm this payment?')) return;
+                    try {
+                      setIsProcessing(true);
+                      setMessage('Processing payment...');
+                      const url = `${API_BASE}/api/studentdetails/${encodeURIComponent(student.id)}/deduct`;
+                      const res = await fetch(url, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ amount: paymentAmount, canteenId: undefined }) });
+                      if (!res.ok) {
+                        const js = await res.json().catch(()=>({ message: 'Payment failed' }));
+                        setMessage(js.message || 'Payment failed');
+                        setIsProcessing(false);
+                        return;
+                      }
+                      const js = await res.json();
+                      setMessage(`✅ Educoins deducted. New balance: ${js.coins}`);
+                      // update local student coins when available
+                      if (js && typeof js.coins === 'number') setStudent(prev => prev ? { ...prev, coins: js.coins } : prev);
+                      // auto-close after short delay
+                      setTimeout(() => { setStudent(null); setMessage(''); closeScanner(); setIsProcessing(false); setPaymentAmount(0); setWeeklyLimitExceeded(false); }, 1500);
+                    } catch (e) {
+                      console.error('Payment error', e);
+                      setMessage('Payment failed');
                       setIsProcessing(false);
-                      return;
                     }
-                    const js = await res.json();
-                    setMessage(`✅ Educoins deducted. New balance: ${js.coins}`);
-                    // update local student coins when available
-                    if (js && typeof js.coins === 'number') setStudent(prev => prev ? { ...prev, coins: js.coins } : prev);
-                    // auto-close after short delay
-                    setTimeout(() => { setStudent(null); setMessage(''); closeScanner(); setIsProcessing(false); setPaymentAmount(0); }, 1500);
-                  } catch (e) {
-                    console.error('Payment error', e);
-                    setMessage('Payment failed');
-                    setIsProcessing(false);
-                  }
-                }} className={`mt-2 px-3 py-1 rounded ${isProcessing ? 'bg-gray-300 text-gray-600' : 'bg-blue-600 text-white'}`}>
+                  }}
+                  className={`mt-2 px-3 py-1 rounded ${isProcessing || weeklyLimitExceeded ? 'bg-gray-300 text-gray-600' : 'bg-blue-600 text-white'}`}
+                  title={weeklyLimitExceeded ? 'Weekly scan limit reached' : 'Confirm this payment'}
+                >
                   {isProcessing ? 'Processing...' : `Confirm Payment`}
                 </button>
               </div>

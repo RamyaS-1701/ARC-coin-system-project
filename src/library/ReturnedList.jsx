@@ -103,13 +103,45 @@ export default function ReturnedList() {
               // compute daysOverdue
               const todayStart = new Date(); todayStart.setHours(0,0,0,0);
               let daysOverdue = '';
+              let returnStatus = 'PENDING';
+              let statusMessage = '';
+              let isReturnedOnTime = false;
+              
               if(rec.returnDate){
                 const rd = new Date(rec.returnDate);
                 const rdStart = new Date(rd.getFullYear(), rd.getMonth(), rd.getDate());
                 const msPerDay = 1000*60*60*24;
                 daysOverdue = Math.floor((todayStart - rdStart) / msPerDay);
+                
+                // Automatically check return status
+                if(rec.returned){
+                  returnStatus = 'RETURNED';
+                  isReturnedOnTime = daysOverdue <= 0; // returned on or before due date
+                  statusMessage = isReturnedOnTime 
+                    ? '✅ Book returned on time. No EduCoin deduction.' 
+                    : `⚠️ Book returned late. ${Math.abs(daysOverdue)} day(s) overdue.`;
+                } else {
+                  // Book not yet returned
+                  if(daysOverdue > 0){
+                    returnStatus = 'OVERDUE';
+                    statusMessage = `⚠️ Book overdue. ${daysOverdue} day(s) overdue. EduCoins will be deducted.`;
+                  } else if(daysOverdue === 0){
+                    returnStatus = 'DUE_TODAY';
+                    statusMessage = '📋 Book due today. Please return immediately.';
+                  } else {
+                    returnStatus = 'UPCOMING';
+                    statusMessage = `📅 Book due in ${Math.abs(daysOverdue)} day(s).`;
+                  }
+                }
               }
-              setScannedIssued({ ...rec, daysOverdue });
+              
+              setScannedIssued({ 
+                ...rec, 
+                daysOverdue,
+                returnStatus,
+                statusMessage,
+                isReturnedOnTime
+              });
             } else {
               setScannedIssued(null);
             }
@@ -167,79 +199,169 @@ export default function ReturnedList() {
             <div id="returned-list-scanner" style={{ width: 360, marginBottom: 12 }} />
             <div style={{marginBottom:12}}>{scanMessage}</div>
             {scannedStudent ? (
-              <div style={{padding:12, border:'1px solid #e6e6e6', borderRadius:8, marginBottom:12}}>
-                <div><strong>ID:</strong> {scannedStudent.id}</div>
-                <div><strong>Name:</strong> {scannedStudent.name}</div>
-                <div><strong>Department:</strong> {scannedStudent.raw?.department || scannedStudent.raw?.dept || ''}</div>
+              <div style={{padding:16, border:'2px solid #e6e6e6', borderRadius:12, marginBottom:16, background:'#f9fafb'}}>
+                <div style={{marginBottom:8}}><strong>📌 Student ID:</strong> {scannedStudent.id}</div>
+                <div style={{marginBottom:8}}><strong>👤 Name:</strong> {scannedStudent.name}</div>
+                <div style={{marginBottom:12}}><strong>🏢 Department:</strong> {scannedStudent.raw?.department || scannedStudent.raw?.dept || '—'}</div>
+                
                 {scannedIssued ? (
-                  <div style={{marginTop:8}}>
-                    <div><strong>Book:</strong> {scannedIssued.bookTitle || scannedIssued.bookId}</div>
-                    <div><strong>Return Date:</strong> {scannedIssued.returnDate ? new Date(scannedIssued.returnDate).toLocaleDateString() : ''}</div>
-                    <div><strong>Days Overdue:</strong> {typeof scannedIssued.daysOverdue !== 'undefined' ? String(scannedIssued.daysOverdue) : ''}</div>
-                    <div><strong>EduCoins:</strong> {typeof scannedIssued.edcoins !== 'undefined' ? String(scannedIssued.edcoins) : '0'}</div>
+                  <div style={{padding:12, background:'#fff', border:'1px solid #e5e7eb', borderRadius:8, marginBottom:12}}>
+                    <div style={{marginBottom:8}}><strong>📚 Book:</strong> {scannedIssued.bookTitle || scannedIssued.bookId}</div>
+                    <div style={{marginBottom:8}}><strong>📅 Issued Date:</strong> {scannedIssued.issueDate ? new Date(scannedIssued.issueDate).toLocaleDateString() : '—'}</div>
+                    <div style={{marginBottom:8}}><strong>📆 Due Date:</strong> {scannedIssued.returnDate ? new Date(scannedIssued.returnDate).toLocaleDateString() : '—'}</div>
+                    <div style={{marginBottom:8}}><strong>⏰ Days Overdue/Remaining:</strong> {typeof scannedIssued.daysOverdue !== 'undefined' ? String(scannedIssued.daysOverdue) : '—'}</div>
+                    <div style={{marginBottom:12}}><strong>💰 EduCoins Penalty:</strong> {typeof scannedIssued.edcoins !== 'undefined' ? String(scannedIssued.edcoins) : '0'}</div>
+                    
+                    {/* Automatic Return Status Check */}
+                    <div style={{
+                      padding:12,
+                      background: scannedIssued.returnStatus === 'RETURNED' && scannedIssued.isReturnedOnTime 
+                        ? '#d1fae5' 
+                        : scannedIssued.returnStatus === 'OVERDUE' 
+                        ? '#fee2e2' 
+                        : '#fef3c7',
+                      border: scannedIssued.returnStatus === 'RETURNED' && scannedIssued.isReturnedOnTime 
+                        ? '1px solid #6ee7b7' 
+                        : scannedIssued.returnStatus === 'OVERDUE' 
+                        ? '1px solid #fca5a5' 
+                        : '1px solid #fcd34d',
+                      borderRadius: 8,
+                      marginBottom: 12,
+                      fontSize: '1rem',
+                      fontWeight: '600',
+                      color: scannedIssued.returnStatus === 'RETURNED' && scannedIssued.isReturnedOnTime 
+                        ? '#065f46' 
+                        : scannedIssued.returnStatus === 'OVERDUE' 
+                        ? '#991b1b' 
+                        : '#78350f'
+                    }}>
+                      {scannedIssued.statusMessage}
+                    </div>
                   </div>
                 ) : (
-                  <div style={{marginTop:8}}>No active issued record found for this student.</div>
+                  <div style={{padding:12, background:'#e0f2fe', border:'1px solid #0ea5e9', borderRadius:8, marginBottom:12, color:'#0c4a6e'}}>
+                    <strong>ℹ️ Info:</strong> No active issued record found for this student.
+                  </div>
                 )}
 
-                <div style={{marginTop:8}}>
-                  <button onClick={async () => {
-                    // Process library penalty payment via dedicated endpoint
-                    if(!scannedStudent) return alert('No scanned student');
-                    if(!scannedIssued) return alert('No issued record to process');
-                    const ed = Number(scannedIssued.edcoins || 0);
-                    if (ed <= 0) {
-                      alert('No penalty to process');
-                      return;
-                    }
+                <div style={{display:'flex', gap:8}}>
+                  {/* Only show action buttons if there's an issued record and it's not already returned on time */}
+                  {scannedIssued && !(scannedIssued.returnStatus === 'RETURNED' && scannedIssued.isReturnedOnTime) ? (
+                    <>
+                      {/* If book is overdue or just returned, allow penalty payment */}
+                      {(scannedIssued.returnStatus === 'OVERDUE' || scannedIssued.returnStatus === 'RETURNED') && Number(scannedIssued.edcoins || 0) > 0 ? (
+                        <button onClick={async () => {
+                          if(!scannedStudent) return alert('No scanned student');
+                          if(!scannedIssued) return alert('No issued record to process');
+                          const ed = Number(scannedIssued.edcoins || 0);
+                          if (ed <= 0) {
+                            alert('No penalty to process');
+                            return;
+                          }
 
-                    try {
-                      const bookName = scannedIssued.bookTitle || scannedIssued.bookId || 'Book';
-                      console.log(`Processing library penalty: ${ed} ED from ${scannedStudent.id || scannedStudent._id} for ${bookName}`);
-                      
-                      // Call dedicated library penalty endpoint (handles deduction, credit, and blockchain in one transaction)
-                      const penaltyRes = await fetch(`${API_BASE}/api/library/penalty-payment`, { 
-                        method: 'POST', 
-                        headers: { 'Content-Type': 'application/json' }, 
-                        body: JSON.stringify({ 
-                          studentId: scannedStudent.id || scannedStudent._id,
-                          amount: ed,
-                          bookName: bookName
-                        }) 
-                      });
-                      
-                      const penaltyJson = await penaltyRes.json();
-                      if (!penaltyRes.ok || !penaltyJson.success) {
-                        alert(penaltyJson?.message || 'Failed to process penalty payment');
-                        console.error('Penalty payment error:', penaltyJson);
-                        return;
-                      }
+                          try {
+                            const bookName = scannedIssued.bookTitle || scannedIssued.bookId || 'Book';
+                            console.log(`Processing library penalty: ${ed} ED from ${scannedStudent.id || scannedStudent._id} for ${bookName}`);
+                            
+                            const penaltyRes = await fetch(`${API_BASE}/api/library/penalty-payment`, { 
+                              method: 'POST', 
+                              headers: { 'Content-Type': 'application/json' }, 
+                              body: JSON.stringify({ 
+                                studentId: scannedStudent.id || scannedStudent._id,
+                                amount: ed,
+                                bookName: bookName
+                              }) 
+                            });
+                            
+                            const penaltyJson = await penaltyRes.json();
+                            if (!penaltyRes.ok || !penaltyJson.success) {
+                              alert(penaltyJson?.message || 'Failed to process penalty payment');
+                              console.error('Penalty payment error:', penaltyJson);
+                              return;
+                            }
 
-                      console.log('✅ Penalty payment processed:', {
-                        studentId: penaltyJson.studentId,
-                        amount: penaltyJson.penaltyAmount,
-                        studentBlockId: penaltyJson.studentBlockId,
-                        libraryBlockId: penaltyJson.libraryBlockId
-                      });
+                            console.log('✅ Penalty payment processed:', {
+                              studentId: penaltyJson.studentId,
+                              amount: penaltyJson.penaltyAmount,
+                              studentBlockId: penaltyJson.studentBlockId,
+                              libraryBlockId: penaltyJson.libraryBlockId
+                            });
 
-                      // Mark book as returned (server increments book count)
-                      const retRes = await fetch(`${API_BASE}/api/library/return/${scannedIssued._id}`, { method: 'POST' });
-                      const retJson = await retRes.json();
-                      if (!retRes.ok || !retJson.success) {
-                        alert(retJson?.message || 'Failed to mark book returned');
-                        return;
-                      }
+                            const retRes = await fetch(`${API_BASE}/api/library/return/${scannedIssued._id}`, { method: 'POST' });
+                            const retJson = await retRes.json();
+                            if (!retRes.ok || !retJson.success) {
+                              alert(retJson?.message || 'Failed to mark book returned');
+                              return;
+                            }
 
-                      alert(`✅ Book returned successfully!\n\n${ed} ED penalty deducted and credited to library\nStudent balance: ${penaltyJson.coins} ED`);
-                      // Refresh page to reflect changes
-                      window.location.reload();
-                    } catch (e) { 
-                      console.error('Penalty payment error:', e); 
-                      alert('Error processing penalty payment: ' + e.message); 
-                    }
-                  }} className="px-3 py-2 bg-indigo-600 text-white rounded">Confirm Educoin</button>
+                            alert(`✅ Book returned successfully!\n\n${ed} ED penalty deducted and credited to library\nStudent balance: ${penaltyJson.coins} ED`);
+                            window.location.reload();
+                          } catch (e) { 
+                            console.error('Penalty payment error:', e); 
+                            alert('Error processing penalty payment: ' + e.message); 
+                          }
+                        }} style={{
+                          padding: '8px 16px',
+                          background: '#ef4444',
+                          color: '#fff',
+                          border: 'none',
+                          borderRadius: '8px',
+                          cursor: 'pointer',
+                          fontWeight: '600',
+                          fontSize: '0.9rem'
+                        }}>
+                          💰 Deduct Penalty ({scannedIssued.edcoins} ED)
+                        </button>
+                      ) : null}
 
-                  <button onClick={() => { setShowScanner(false); try{ scannerInstanceRef.current && scannerInstanceRef.current.clear(); }catch(e){} }} className="px-3 py-2 border rounded ml-2">Close Scanner</button>
+                      {/* If book is not returned at all, allow simple return */}
+                      {scannedIssued.returnStatus !== 'RETURNED' ? (
+                        <button onClick={async () => {
+                          if(!scannedStudent) return alert('No scanned student');
+                          if(!scannedIssued) return alert('No issued record to process');
+                          
+                          try {
+                            const retRes = await fetch(`${API_BASE}/api/library/return/${scannedIssued._id}`, { method: 'POST' });
+                            const retJson = await retRes.json();
+                            if (!retRes.ok || !retJson.success) {
+                              alert(retJson?.message || 'Failed to mark book returned');
+                              return;
+                            }
+
+                            alert('✅ Book returned successfully!');
+                            window.location.reload();
+                          } catch (e) { 
+                            console.error('Book return error:', e); 
+                            alert('Error returning book: ' + e.message); 
+                          }
+                        }} style={{
+                          padding: '8px 16px',
+                          background: '#10b981',
+                          color: '#fff',
+                          border: 'none',
+                          borderRadius: '8px',
+                          cursor: 'pointer',
+                          fontWeight: '600',
+                          fontSize: '0.9rem'
+                        }}>
+                          ✓ Confirm Return
+                        </button>
+                      ) : null}
+                    </>
+                  ) : null}
+
+                  <button onClick={() => { setShowScanner(false); try{ scannerInstanceRef.current && scannerInstanceRef.current.clear(); }catch(e){} }} style={{
+                    padding: '8px 16px',
+                    background: '#6b7280',
+                    color: '#fff',
+                    border: 'none',
+                    borderRadius: '8px',
+                    cursor: 'pointer',
+                    fontWeight: '600',
+                    fontSize: '0.9rem'
+                  }}>
+                    ✕ Close Scanner
+                  </button>
                 </div>
               </div>
             ) : null}

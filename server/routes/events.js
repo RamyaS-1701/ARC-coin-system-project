@@ -42,7 +42,8 @@ router.post('/', async (req, res) => {
       eventDate: body.eventDate ? new Date(body.eventDate) : (body.timing ? new Date(body.timing) : null),
       durationMinutes: Number(body.durationMinutes || 0),
       minAttendanceMinutes: Number(body.minAttendanceMinutes || 0),
-      rewardCoins: Number(body.rewardCoins || body.rewardCoins === 0 ? body.rewardCoins : body.eduCoins || 0)
+      rewardCoins: Number(body.rewardCoins || body.rewardCoins === 0 ? body.rewardCoins : body.eduCoins || 0),
+      venue: String(body.venue || body.venueLocation || ''),
     });
 
     await ev.save();
@@ -283,6 +284,7 @@ router.put('/:id/participants/:student/confirm', async (req, res) => {
       p.coinsPending = 0;
       p.eduCoinStatus = 'confirmed';
       p.eduCoinConfirmedAt = new Date();
+      p.teacherApproval = true;
 
       // update Student wallet
       let studentDoc = null;
@@ -345,6 +347,34 @@ router.put('/:id/participants/:student/confirm', async (req, res) => {
     }
   } catch (err) {
     console.error('Error confirming/rejecting EduCoin:', err);
+    return res.status(500).json({ success: false, message: 'Server error' });
+  }
+});
+
+// Get event by ID with teacher profile
+// GET /api/events/:id
+router.get('/:id', async (req, res) => {
+  try {
+    const { id } = req.params;
+    const event = await Event.findById(id).lean();
+    if (!event) return res.status(404).json({ success: false, message: 'Event not found' });
+
+    // Lookup teacher profile from teacherdetails collection
+    let teacherProfile = null;
+    if (event.createdBy) {
+      const TeacherDetail = (await import('../models/TeacherDetail.js')).default;
+      teacherProfile = await TeacherDetail.findOne({ id: event.createdBy }).lean();
+    }
+
+    // Attach teacher info to event response
+    event.organizerName = teacherProfile?.name || event.createdBy || 'Unknown Teacher';
+    event.organizerProfileUrl = teacherProfile?.imageUrl || '';
+    event.organizerEmail = teacherProfile?.email || '';
+    event.organizerRole = teacherProfile?.designation || 'Faculty/Staff';
+
+    return res.json({ success: true, event });
+  } catch (err) {
+    console.error('Error fetching event by id:', err);
     return res.status(500).json({ success: false, message: 'Server error' });
   }
 });

@@ -1,12 +1,62 @@
-import React, { useState } from "react";
-import { Users, Briefcase, ChevronRight, Calendar } from "lucide-react";
+
+
+import React, { useState, useEffect } from "react";
+import { BarChart3, Users, Briefcase, ChevronRight, Calendar } from "lucide-react";
 import { useNavigate } from "react-router-dom";
 import AdminNotifications from './AdminNotifications';
+
+// Use same API base and canteen id as canteen page
+const API_BASE = import.meta.env.VITE_API_BASE_URL || (import.meta.env.DEV ? 'http://localhost:5000' : `${window.location.protocol}//${window.location.hostname}:5000`);
+const CANTEEN_ID = import.meta.env.VITE_CANTEEN_ID || 'can001';
 
 export default function AdminDashboard() {
   const [adminName] = useState("Alex Johnson (Admin)");
   const [lastAction, setLastAction] = useState("");
+  const [revenue, setRevenue] = useState({ stationery: 0, canteen: 0, library: 0, grandTotal: 0 });
+  const [canteenAmount, setCanteenAmount] = useState(null);
+  const [revenueLoading, setRevenueLoading] = useState(true);
+  const [revenueError, setRevenueError] = useState("");
   const navigate = useNavigate();
+
+  useEffect(() => {
+    async function fetchRevenue() {
+      setRevenueLoading(true);
+      setRevenueError("");
+      try {
+        // Fetch revenue summary for stationery and library
+        const res = await fetch("/api/admin/revenue-summary");
+        const data = await res.json();
+        if (data.success) {
+          setRevenue(data.revenue);
+        } else {
+          setRevenueError("Failed to fetch revenue summary");
+        }
+      } catch (err) {
+        setRevenueError("Error fetching revenue summary");
+      } finally {
+        setRevenueLoading(false);
+      }
+    }
+    // Fetch canteen wallet value (same as canteen page)
+    async function fetchCanteenAmount() {
+      try {
+        const res = await fetch(`${API_BASE}/api/canteen/${encodeURIComponent(CANTEEN_ID)}`);
+        if (!res.ok) return;
+        const j = await res.json();
+        if (j && j.tampered) {
+          const chain = typeof j?.chainAmount === 'number' ? j.chainAmount : j?.chainAmount ?? null;
+          setCanteenAmount(chain);
+          return;
+        }
+        const amt = j?.canteen?.amount_credited ?? null;
+        setCanteenAmount(amt);
+      } catch (e) {
+        setCanteenAmount(null);
+      }
+    }
+    fetchRevenue();
+    fetchCanteenAmount();
+  }, []);
 
   const handleNavigation = (destination) => {
     if (destination === "Student") {
@@ -33,6 +83,26 @@ export default function AdminDashboard() {
         <div className="header">
           <h1>Welcome to the Management Portal</h1>
           <p>Hello, {adminName}!</p>
+        </div>
+
+        {/* Revenue Summary Card */}
+        <div className="revenue-summary-card">
+          <div className="revenue-header">
+            <BarChart3 size={36} color="#0a2d56" style={{ marginRight: 12 }} />
+            <span style={{ fontWeight: 700, fontSize: '1.25rem', color: '#0a2d56' }}>Total EduCoins Collected</span>
+          </div>
+          {revenueLoading ? (
+            <div className="revenue-loading">Loading...</div>
+          ) : revenueError ? (
+            <div className="revenue-error">{revenueError}</div>
+          ) : (
+            <div className="revenue-table">
+              <div className="revenue-row"><span>Stationery</span><span style={{ fontWeight: 700 }}>{revenue.stationery}</span></div>
+              <div className="revenue-row"><span>Canteen</span><span style={{ fontWeight: 700 }}>{typeof canteenAmount === 'number' ? canteenAmount : (revenue.canteen || 0)}</span></div>
+              <div className="revenue-row"><span>Library</span><span style={{ fontWeight: 700 }}>{revenue.library}</span></div>
+              <div className="revenue-row total"><span>Grand Total</span><span style={{ fontWeight: 800, color: '#4f46e5' }}>{(revenue.stationery || 0) + (typeof canteenAmount === 'number' ? canteenAmount : (revenue.canteen || 0)) + (revenue.library || 0)}</span></div>
+            </div>
+          )}
         </div>
 
         {/* Buttons */}
@@ -92,6 +162,45 @@ export default function AdminDashboard() {
           display: flex;
           flex-direction: column;
           align-items: center;
+        }
+        .revenue-summary-card {
+          background: #f5f7fa;
+          border: 2px solid #e0e7ef;
+          border-radius: 1rem;
+          box-shadow: 0 4px 16px rgba(10,45,86,0.07);
+          padding: 1.5rem 2rem 1.5rem 2rem;
+          margin-bottom: 2.5rem;
+          max-width: 480px;
+          margin-left: auto;
+          margin-right: auto;
+        }
+        .revenue-header {
+          display: flex;
+          align-items: center;
+          margin-bottom: 1.2rem;
+        }
+        .revenue-table {
+          display: flex;
+          flex-direction: column;
+          gap: 0.5rem;
+        }
+        .revenue-row {
+          display: flex;
+          justify-content: space-between;
+          font-size: 1.08rem;
+          padding: 0.4rem 0.2rem;
+        }
+        .revenue-row.total {
+          border-top: 2px solid #d1d5db;
+          margin-top: 0.5rem;
+          padding-top: 0.7rem;
+          font-size: 1.15rem;
+        }
+        .revenue-loading, .revenue-error {
+          text-align: center;
+          color: #ef4444;
+          font-weight: 600;
+          padding: 0.5rem 0;
         }
 
         .dashboard-container {

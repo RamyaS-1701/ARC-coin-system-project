@@ -1,5 +1,6 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
+import './DueList.css';
 
 const API_BASE = import.meta.env.VITE_API_BASE_URL || (import.meta.env.DEV ? 'http://localhost:5000' : '');
 
@@ -103,119 +104,138 @@ export default function DueList() {
   }
 
   return (
-    <div className="min-h-screen p-6 bg-gray-50">
-      <div className="max-w-6xl mx-auto">
-        <div className="bg-white rounded-2xl shadow-md p-6">
-          <div style={{display:'flex', justifyContent:'space-between', alignItems:'center', marginBottom:12}}>
-            <div>
-              <h1 className="text-2xl font-bold">Due List</h1>
-              <div className="text-gray-600">Students with return date before today (overdue)</div>
+    <div className="duelist-page">
+      <div className="duelist-container">
+        <div className="duelist-header">
+          <h1 className="duelist-title">📚 Due List</h1>
+          <div className="duelist-actions">
+            <button onClick={() => navigate(-1)} className="btn-action btn-secondary">← Back</button>
+            <button onClick={fetchIssued} className="btn-action">🔄 Refresh</button>
+            <button onClick={async () => {
+              try {
+                const r = await fetch(`${API_BASE}/api/library/update-edcoins`, { method: 'POST' });
+                if (!r.ok) throw new Error('Sync failed: ' + r.status);
+                const j = await r.json();
+                await fetchIssued();
+                alert(`✅ Sync complete — updated ${j.updated || 0} records`);
+              } catch (e) {
+                console.error('Sync error', e);
+                alert('❌ Failed to sync edcoins');
+              }
+            }} className="btn-action">💰 Sync EduCoins</button>
+          </div>
+        </div>
+
+        {loading ? (
+          <div className="loading">
+            <div className="loading-spinner"></div>
+            <p className="loading-text">Loading issued records…</p>
+          </div>
+        ) : error ? (
+          <div className="error-message">⚠️ Error: {error}</div>
+        ) : (
+          <div>
+            {/* Overdue Students Section */}
+            <div className="duelist-section">
+              <div className="section-header">
+                <span className="section-icon">⏰</span>
+                <div>
+                  <h2 className="section-title">Overdue Students</h2>
+                  <p className="section-subtitle">Return date before today</p>
+                </div>
+              </div>
+              <div className="duelist-table-wrapper">
+                <table className="duelist-table">
+                  <thead>
+                    <tr>
+                      <th>Student Name</th>
+                      <th>ID</th>
+                      <th>Department</th>
+                      <th>Book</th>
+                      <th>Issued Date</th>
+                      <th>Return Date</th>
+                      <th>EduCoins</th>
+                      <th>Days Overdue</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {overdue.length === 0 ? (
+                      <tr>
+                        <td colSpan={8} className="empty-state" style={{ padding: '24px' }}>
+                          <div className="empty-icon">✅</div>
+                          <p className="empty-text">No overdue records.</p>
+                        </td>
+                      </tr>
+                    ) : (
+                      overdue.map(it => (
+                        <tr key={it._id || `${it.studentId}-${it.bookId}`}>
+                          <td><strong>{it.studentName || it.studentId}</strong></td>
+                          <td>{it.studentId}</td>
+                          <td>{it.department || it.dept || 'General'}</td>
+                          <td>{it.bookTitle || it.bookId}</td>
+                          <td>{it.issueDate ? new Date(it.issueDate).toLocaleDateString() : '—'}</td>
+                          <td>{it.returnDate ? new Date(it.returnDate).toLocaleDateString() : '—'}</td>
+                          <td><span className="badge badge-overdue">{it.edcoins || 0}</span></td>
+                          <td><span className="days-counter">{daysOverdue(it.returnDate)} days</span></td>
+                        </tr>
+                      ))
+                    )}
+                  </tbody>
+                </table>
+              </div>
             </div>
-            <div style={{display:'flex', gap:8}}>
-              <button onClick={()=>navigate(-1)} className="px-4 py-2 rounded bg-gray-200">Back</button>
-              <button onClick={fetchIssued} className="px-4 py-2 rounded bg-blue-600 text-white">Refresh</button>
-              <button onClick={async ()=>{
-                try{
-                  const r = await fetch(`${API_BASE}/api/library/update-edcoins`, { method: 'POST' });
-                  if(!r.ok) throw new Error('Sync failed: ' + r.status);
-                  const j = await r.json();
-                  // refresh list after sync
-                  await fetchIssued();
-                  alert(`Sync complete — updated ${j.updated || 0} records`);
-                }catch(e){
-                  console.error('Sync error', e);
-                  alert('Failed to sync edcoins');
-                }
-              }} className="px-4 py-2 rounded bg-green-600 text-white">Sync EduCoins</button>
+
+            {/* Upcoming Returns Section */}
+            <div className="duelist-section">
+              <div className="section-header">
+                <span className="section-icon">📋</span>
+                <div>
+                  <h2 className="section-title">Upcoming Returns</h2>
+                  <p className="section-subtitle">Books yet to be returned before due date</p>
+                </div>
+              </div>
+              <div className="duelist-table-wrapper">
+                <table className="duelist-table">
+                  <thead>
+                    <tr>
+                      <th>Student Name</th>
+                      <th>ID</th>
+                      <th>Department</th>
+                      <th>Book</th>
+                      <th>Issued Date</th>
+                      <th>Return Date</th>
+                      <th>EduCoins</th>
+                      <th>Days Remaining</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {upcoming.length === 0 ? (
+                      <tr>
+                        <td colSpan={8} className="empty-state" style={{ padding: '24px' }}>
+                          <div className="empty-icon">📚</div>
+                          <p className="empty-text">No upcoming returns.</p>
+                        </td>
+                      </tr>
+                    ) : (
+                      upcoming.map(it => (
+                        <tr key={it._id || `${it.studentId}-${it.bookId}`}>
+                          <td><strong>{it.studentName || it.studentId}</strong></td>
+                          <td>{it.studentId}</td>
+                          <td>{it.department || it.dept || 'General'}</td>
+                          <td>{it.bookTitle || it.bookId}</td>
+                          <td>{it.issueDate ? new Date(it.issueDate).toLocaleDateString() : '—'}</td>
+                          <td>{it.returnDate ? new Date(it.returnDate).toLocaleDateString() : '—'}</td>
+                          <td><span className="badge badge-pending">{it.edcoins || 0}</span></td>
+                          <td><span className="days-remaining">{daysRemaining(it.returnDate)} days</span></td>
+                        </tr>
+                      ))
+                    )}
+                  </tbody>
+                </table>
+              </div>
             </div>
           </div>
-
-          {loading ? (
-            <div>Loading issued records…</div>
-          ) : error ? (
-            <div style={{color:'red'}}>Error: {error}</div>
-          ) : (
-            <div>
-              {/* Overdue Students */}
-              <div style={{marginBottom:20}}>
-                <h2 style={{fontSize:18, fontWeight:700, marginBottom:8}}>Overdue Students (Return Date Before Today)</h2>
-                <div style={{overflowX:'auto', background:'#fff', border:'1px solid #e6e6e6', borderRadius:6}}>
-                  <table style={{width:'100%', borderCollapse:'collapse'}}>
-                    <thead>
-                      <tr style={{textAlign:'left', borderBottom:'1px solid #e5e7eb'}}>
-                        <th style={{padding:8}}>Student Name</th>
-                        <th style={{padding:8}}>ID</th>
-                        <th style={{padding:8}}>Department</th>
-                        <th style={{padding:8}}>Book</th>
-                        <th style={{padding:8}}>Issued Date</th>
-                        <th style={{padding:8}}>Return Date</th>
-                        <th style={{padding:8}}>EduCoins</th>
-                        <th style={{padding:8}}>Days Overdue</th>
-                      </tr>
-                    </thead>
-                    <tbody>
-                      {overdue.length === 0 ? (
-                        <tr><td colSpan={8} style={{padding:12}}>No overdue records.</td></tr>
-                      ) : (
-                        overdue.map(it => (
-                          <tr key={it._id || `${it.studentId}-${it.bookId}`} style={{borderBottom:'1px solid #f3f4f6'}}>
-                            <td style={{padding:8}}>{it.studentName || it.studentId}</td>
-                            <td style={{padding:8}}>{it.studentId}</td>
-                            <td style={{padding:8}}>{it.department || it.dept || 'General'}</td>
-                            <td style={{padding:8}}>{it.bookTitle || it.bookId}</td>
-                            <td style={{padding:8}}>{it.issueDate ? new Date(it.issueDate).toLocaleDateString() : ''}</td>
-                            <td style={{padding:8}}>{it.returnDate ? new Date(it.returnDate).toLocaleDateString() : ''}</td>
-                            <td style={{padding:8}}>{it.edcoins || 0}</td>
-                            <td style={{padding:8, color:'#b91c1c', fontWeight:700}}>{daysOverdue(it.returnDate)}</td>
-                          </tr>
-                        ))
-                      )}
-                    </tbody>
-                  </table>
-                </div>
-              </div>
-
-              {/* Upcoming Returns */}
-              <div>
-                <h2 style={{fontSize:18, fontWeight:700, marginBottom:8}}>Students with Books Yet to be Returned (Before Due Date)</h2>
-                <div style={{overflowX:'auto', background:'#fff', border:'1px solid #e6e6e6', borderRadius:6}}>
-                  <table style={{width:'100%', borderCollapse:'collapse'}}>
-                    <thead>
-                      <tr style={{textAlign:'left', borderBottom:'1px solid #e5e7eb'}}>
-                        <th style={{padding:8}}>Student Name</th>
-                        <th style={{padding:8}}>ID</th>
-                        <th style={{padding:8}}>Department</th>
-                        <th style={{padding:8}}>Book</th>
-                        <th style={{padding:8}}>Issued Date</th>
-                        <th style={{padding:8}}>Return Date</th>
-                        <th style={{padding:8}}>EduCoins</th>
-                        <th style={{padding:8}}>Days Remaining</th>
-                      </tr>
-                    </thead>
-                    <tbody>
-                      {upcoming.length === 0 ? (
-                        <tr><td colSpan={8} style={{padding:12}}>No upcoming returns.</td></tr>
-                      ) : (
-                        upcoming.map(it => (
-                          <tr key={it._id || `${it.studentId}-${it.bookId}`} style={{borderBottom:'1px solid #f3f4f6'}}>
-                            <td style={{padding:8}}>{it.studentName || it.studentId}</td>
-                            <td style={{padding:8}}>{it.studentId}</td>
-                            <td style={{padding:8}}>{it.department || it.dept || 'General'}</td>
-                            <td style={{padding:8}}>{it.bookTitle || it.bookId}</td>
-                            <td style={{padding:8}}>{it.issueDate ? new Date(it.issueDate).toLocaleDateString() : ''}</td>
-                            <td style={{padding:8}}>{it.returnDate ? new Date(it.returnDate).toLocaleDateString() : ''}</td>
-                            <td style={{padding:8}}>{it.edcoins || 0}</td>
-                            <td style={{padding:8, color:'#047857', fontWeight:700}}>{daysRemaining(it.returnDate)}</td>
-                          </tr>
-                        ))
-                      )}
-                    </tbody>
-                  </table>
-                </div>
-              </div>
-            </div>
-          )}
-        </div>
+        )}
       </div>
     </div>
   );

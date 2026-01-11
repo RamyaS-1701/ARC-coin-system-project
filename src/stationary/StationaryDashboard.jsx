@@ -24,11 +24,17 @@ export default function StationaryDashboard() {
       return { name: m.name || id, itemName: m.name || id, quantity: qty, price };
     }).filter(it => it.quantity > 0);
   }
-  const total = Object.keys(cart).reduce((sum, id) => {
-    const qty = cart[id] || 0;
-    const item = items.find(m => m.id === id);
-    return sum + (item ? item.price * qty : 0);
-  }, 0);
+  
+  // IMPROVED: Calculate total with useMemo to ensure it updates correctly
+  const total = React.useMemo(() => {
+    return Object.keys(cart).reduce((sum, id) => {
+      const qty = Number(cart[id] || 0);
+      const item = items.find(m => m.id === id);
+      const price = item ? Number(item.price || 0) : 0;
+      const subtotal = qty * price;
+      return sum + subtotal;
+    }, 0);
+  }, [cart, items]);
 
   const [scannerOpen, setScannerOpen] = useState(false);
   const [scannerMessage, setScannerMessage] = useState('Click Scan ID on the left to open the scanner.');
@@ -70,20 +76,17 @@ export default function StationaryDashboard() {
   function handleCloseScanner(){ setScannerOpen(false); setScannerMessage('Click Scan ID on the left to open the scanner.'); }
 
   async function handleScannedId(scannedId){
+    // Note: Weekly limit is already checked when scanning student ID via /api/redeem-educoin
+    // in StationaryScanner.jsx. If we reach here, the student has passed the limit check.
     setScannerMessage('Fetching student...');
     try{
-      // Try stationary collection endpoint first (for stationary-registered students). If not found, fall back to the general student endpoint.
-      let res = await fetch(`${API_BASE}/api/stationary/studentdetails/${encodeURIComponent(scannedId)}`);
-      if (res.status === 404) {
-        // fallback to standard students collection
-        res = await fetch(`${API_BASE}/api/studentdetails/${encodeURIComponent(scannedId)}`);
-      }
+      // Always use the main studentdetails endpoint
+      let res = await fetch(`${API_BASE}/api/studentdetails/${encodeURIComponent(scannedId)}`);
       if (!res.ok) {
         setScannerMessage('Student not found');
         return;
       }
       const j = await res.json();
-      // Normalize response shape: stationary endpoint returns { name, balance }, student endpoint returns { name, coins }
       const name = j.name || j.studentName || '(no name)';
       const balance = typeof j.balance === 'number' ? j.balance : (typeof j.coins === 'number' ? j.coins : Number(j.coins || 0));
       setCurrentStudent({ id: scannedId, name, balance });
@@ -109,7 +112,12 @@ export default function StationaryDashboard() {
 
   async function confirmPurchase(studentIdArg){
     const studentIdToUse = studentIdArg || (currentStudent && currentStudent.id);
-    if (!studentIdToUse) return setScannerMessage('No student loaded');
+    if (!studentIdToUse || typeof studentIdToUse !== 'string' || studentIdToUse.length < 2) {
+      setScannerMessage('No valid student loaded');
+      console.error('Invalid studentIdToUse:', studentIdToUse, currentStudent);
+      return;
+    }
+    
     setProcessing(true);
     try{
       const amountToSend = Number(deductAmount || 0) > 0 ? Number(deductAmount) : total;
@@ -119,30 +127,36 @@ export default function StationaryDashboard() {
         return;
       }
 
+      // Robust debug log for POST data
+      console.log('Confirming payment:', { studentIdToUse, typeofStudentId: typeof studentIdToUse, amountToSend, items: buildItemsFromCart(), currentStudent });
+
       const res = await fetch(`${API_BASE}/confirmPayment`, {
         method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ studentId: studentIdToUse, totalAmount: amountToSend, items: buildItemsFromCart() })
       });
+      
       if (!res.ok) {
-        const e = await res.json().catch(()=>({message:'Purchase failed'}));
-        setScannerMessage(e.message || 'Purchase failed');
+        const errorData = await res.json().catch(()=>({message:'Purchase failed', details: 'Could not parse error response'}));
+        console.error('[StationaryDashboard] Payment error:', { status: res.status, error: errorData });
+        setScannerMessage('❌ ' + (errorData.message || 'Purchase failed'));
         setProcessing(false);
         return;
       }
+      
       const j = await res.json();
-  // show alert popup as requested
-  try { window.alert(j.message || 'Payment Successful! EduCoins deducted from student and credited to stationary.'); } catch (e) { /* ignore */ }
-      // update shown balance if returned
+      console.log('[StationaryDashboard] Payment success:', j);
+      // Show success alert
+      const successMsg = j.message || 'Payment Successful! EduCoins deducted from student and credited to stationary.';
+      setScannerMessage('✅ ' + successMsg);
+      try { window.alert('✅ SUCCESS!\n\n' + successMsg); } catch (e) { /* ignore */ }
+      
       const updatedBalance = j.student && (typeof j.student.coins === 'number' ? j.student.coins : (j.student.coins || j.student.balance));
       if (typeof updatedBalance === 'number') setCurrentStudent(prev => prev ? { ...prev, balance: updatedBalance } : prev);
-  // refresh stationary badge
-  fetchStationarySummary();
-  // clear UI: cart and current student
+      fetchStationarySummary();
       setCart({});
       setScannerOpen(false);
       setCurrentStudent(null);
       setScannerMessage('');
       setProcessing(false);
-      // Reload the page so the dashboard state (wallet badge, lists) refreshes
       try { window.location.reload(); } catch (e) { /* ignore */ }
     } catch (err) {
       console.error(err);

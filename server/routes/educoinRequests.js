@@ -210,6 +210,7 @@ router.put('/:id/confirm', async (req, res) => {
             p.eduCoinStatus = 'confirmed';
             p.eduCoinConfirmedAt = new Date();
             p.eduCoinConfirmedBy = String(actorId || reqDoc.teacherId || '');
+            p.teacherApproval = true;
           }
           await ev.save();
         }
