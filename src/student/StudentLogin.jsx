@@ -139,6 +139,7 @@ const StudentLogin = () => {
       </div>
     </div>
   );
+   
 };
 
 export default StudentLogin;
