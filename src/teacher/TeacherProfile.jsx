@@ -590,9 +590,47 @@ const TeacherProfile = () => {
                   {myEvents.map((ev) => {
                     const now = new Date();
                     const start = ev.eventDate ? new Date(ev.eventDate) : null;
-                    const addingClosed = start ? (now > start) : false; // if current time past scheduled start, close adding
+                    // Determine registration and event states.
+                    // Registration should be allowed only strictly before the event START datetime.
+                    // When now >= start => registration closed. The event itself remains active until end time.
+                    let registrationClosed = false;
+                    let eventClosed = false;
+                    if (start) {
+                      if (now >= start) registrationClosed = true; // registration closed at start time
+                    }
+
+                    // compute event end using durationMinutes when available
+                    let end = null;
+                    const duration = Number(ev.durationMinutes || 0);
+                    if (start && duration > 0) {
+                      end = new Date(start.getTime() + Math.round(duration * 60000));
+                      if (now > end) eventClosed = true; // event closed after end time
+                    }
+
+                    // participant count vs limit (support multiple possible field names)
+                    const participantsCount = Array.isArray(ev.participants) ? ev.participants.length : 0;
+                    const capacity = (typeof ev.participantLimit === 'number' && ev.participantLimit > 0) ? ev.participantLimit
+                      : (typeof ev.maxParticipants === 'number' && ev.maxParticipants > 0) ? ev.maxParticipants
+                      : (typeof ev.capacity === 'number' && ev.capacity > 0) ? ev.capacity
+                      : null;
+                    const capacityReached = capacity !== null && participantsCount >= capacity;
+                    if (capacityReached) registrationClosed = true;
+                    // Debug logging to help diagnose client-side date parsing/timezone issues.
+                    try {
+                      // eslint-disable-next-line no-console
+                      console.debug('Event date debug', {
+                        id: ev._id || ev.id,
+                        raw: ev.eventDate,
+                        parsedStart: start,
+                        now: now,
+                        registrationClosed: registrationClosed,
+                        capacityReached: capacityReached,
+                        eventClosed: eventClosed
+                      });
+                    } catch (e) { /* ignore */ }
                     const imageSrc = getEventImage(ev.type || ev.category);
                     return (
+                      <>
                       <div key={ev._id || ev.id} className="tp-event-card">
                         <div className="tp-event-left">
                           <div style={{ display: 'flex', alignItems: 'flex-start', gap: 10 }}>
@@ -616,16 +654,28 @@ const TeacherProfile = () => {
                         <div className="tp-event-actions">
                           {ev.status === 'approved' && (
                             <>
-                              <button className="tp-small-btn" onClick={() => openParticipantsModal(ev)} disabled={addingClosed} style={addingClosed ? { opacity: 0.5, cursor: 'not-allowed' } : {}}>
+                              <button className="tp-small-btn" onClick={() => openParticipantsModal(ev)} disabled={registrationClosed || capacityReached} style={registrationClosed || capacityReached ? { opacity: 0.5, cursor: 'not-allowed' } : {}}>
                                 Add Participants
                               </button>
-                              {addingClosed && <div style={{ color: '#ef4444', fontSize: 12, marginLeft: 8 }}>Event adding closed</div>}
+                              {(registrationClosed || capacityReached) && <div style={{ color: '#ef4444', fontSize: 12, marginLeft: 8 }}>Participant Registration Closed</div>}
                             </>
                           )}
                           {ev.status === 'pending' && <span className="tp-note">Awaiting admin approval</span>}
                           {ev.status === 'rejected' && <span className="tp-note">Rejected</span>}
                         </div>
                       </div>
+                      <div style={{ marginLeft: 8, display: 'flex', alignItems: 'center' }}>
+                        {registrationClosed && !eventClosed && (
+                          <div style={{ color: '#ef4444', fontSize: 12, marginLeft: 8 }}>Participant Registration Closed</div>
+                        )}
+                        {capacityReached && (
+                          <div style={{ color: '#ef4444', fontSize: 12, marginLeft: 8 }}>Participant Registration Closed</div>
+                        )}
+                        {eventClosed && (
+                          <div style={{ color: '#ef4444', fontSize: 12, marginLeft: 8 }}>Event Closed</div>
+                        )}
+                      </div>
+                      </>
                     );
                   })}
                 </div>
@@ -746,7 +796,10 @@ const TeacherProfile = () => {
               </select>
               :
               <select value={eventForm.minute} onChange={(e) => setEventForm({ ...eventForm, minute: e.target.value })}>
-                {['00','05','10','15','20','25','30','35','40','45','50','55'].map(m => <option key={m} value={m}>{m}</option>)}
+                {Array.from({ length: 60 }).map((_, idx) => {
+                  const m = String(idx).padStart(2, '0');
+                  return <option key={m} value={m}>{m}</option>;
+                })}
               </select>
               <select value={eventForm.ampm} onChange={(e) => setEventForm({ ...eventForm, ampm: e.target.value })}>
                 <option>AM</option>

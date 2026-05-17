@@ -8,21 +8,41 @@ import './CanteenScanner.css';
 // Uses html5-qrcode UMD bundle (loaded at runtime) to scan student ID barcodes.
 
 export default function CanteenPage() {
-  const [menu, setMenu] = useState([
-    // img was referencing an undefined variable `vegMan` which caused a runtime
-    // ReferenceError. Use an empty string (no image) or provide a valid import.
+  // Default menu items
+  const defaultMenu = [
     { id: 'veg-manchurian', name: 'Veg Manchurian', price: 39, img: '' },
     { id: 'sandwich', name: 'Veg Sandwich', price: 10, img: '' },
     { id: 'juice', name: 'Orange Juice', price: 6, img: '' },
     { id: 'cookies', name: 'Cookies', price: 4, img: '' },
     { id: 'pizza', name: 'Slice Pizza', price: 15, img: '' },
-  ]);
+  ];
+
+  // Initialize menu from localStorage, fallback to default
+  const [menu, setMenu] = useState(() => {
+    try {
+      const saved = localStorage.getItem('canteen_menu');
+      return saved ? JSON.parse(saved) : defaultMenu;
+    } catch (e) {
+      console.warn('Failed to load menu from localStorage:', e);
+      return defaultMenu;
+    }
+  });
+
   const [newItemName, setNewItemName] = useState('');
   const [newItemPrice, setNewItemPrice] = useState('');
   const [editingId, setEditingId] = useState(null);
   const [editingName, setEditingName] = useState('');
   const [editingPrice, setEditingPrice] = useState('');
   const [canteenAmount, setCanteenAmount] = useState(null);
+
+  // Save menu to localStorage whenever it changes
+  useEffect(() => {
+    try {
+      localStorage.setItem('canteen_menu', JSON.stringify(menu));
+    } catch (e) {
+      console.warn('Failed to save menu to localStorage:', e);
+    }
+  }, [menu]);
 
   // Fetch canteen credited amount from server
   async function fetchCanteenAmount(){
@@ -119,26 +139,33 @@ export default function CanteenPage() {
   // ============================================================================
   async function fetchCanteenWalletHistory(limit = 200) {
     try {
-      // Fetch ONLY canteen credit transactions (what was received from students)
       const url = `${API_BASE}/api/canteen/wallet/${CANTEEN_ID}?limit=${limit}`;
       const res = await fetch(url);
-      if (!res.ok) {
-        console.debug('fetchCanteenWalletHistory non-ok', res.status);
-        return;
-      }
-      const j = await res.json();
-      
-      // Handle response format - should return credit transactions only
       let list = [];
-      if (j.success && Array.isArray(j.transactions)) {
-        list = j.transactions;
-      } else if (Array.isArray(j)) {
-        list = j;
+      if (res.ok) {
+        const j = await res.json();
+        if (j.success && Array.isArray(j.transactions)) {
+          list = j.transactions;
+        } else if (Array.isArray(j)) {
+          list = j;
+        }
+      } else {
+        console.debug('fetchCanteenWalletHistory non-ok', res.status);
       }
 
-      // Filter to show ONLY credit transactions with a known student roll and role 'canteen'
+      if (!list || list.length === 0) {
+        const fallbackUrl = `${API_BASE}/api/admin/transactions?createdBy=canteen&limit=${limit}`;
+        const fallbackRes = await fetch(fallbackUrl);
+        if (fallbackRes.ok) {
+          const fallbackJson = await fallbackRes.json();
+          if (fallbackJson.success && Array.isArray(fallbackJson.transactions)) {
+            list = fallbackJson.transactions;
+          }
+        }
+      }
+
       const creditOnly = (list || [])
-        .filter(tx => tx && tx.studentRoll && Number(tx.creditAmount || 0) > 0 && (tx.role === 'canteen' || tx.createdBy === 'canteen'))
+        .filter(tx => tx && tx.studentRoll && Number(tx.amount ?? tx.creditAmount ?? 0) > 0 && ((String(tx.role || '').toLowerCase() === 'canteen') || (String(tx.createdBy || '').toLowerCase() === 'canteen') || Boolean(tx.meta?.canteenId)))
         .map(tx => ({ ...tx, type: 'credit', direction: 'credit' }));
       setWalletTransactions(creditOnly);
     } catch (e) {
@@ -155,6 +182,36 @@ export default function CanteenPage() {
     };
   }, []);
 
+  useEffect(() => {
+    const handleTransactionUpdate = () => {
+      fetchCanteenWalletHistory();
+      fetchCanteenAmount();
+    };
+
+    const handleStorageEvent = (event) => {
+      if (event.key === 'educoin:canteenTransactionUpdated') {
+        handleTransactionUpdate();
+      }
+    };
+
+    window.addEventListener('educoinCanteenTransactionUpdated', handleTransactionUpdate);
+    window.addEventListener('storage', handleStorageEvent);
+
+    return () => {
+      window.removeEventListener('educoinCanteenTransactionUpdated', handleTransactionUpdate);
+      window.removeEventListener('storage', handleStorageEvent);
+    };
+  }, []);
+
+  // Fetch canteen wallet balance on mount and periodically refresh
+  useEffect(() => {
+    fetchCanteenAmount();
+    const ivCanteen = setInterval(fetchCanteenAmount, 5000);
+    return () => {
+      clearInterval(ivCanteen);
+    };
+  }, []);
+
   // Combine credits (walletTransactions) with any future debits (currently none) and sort by time desc
   useEffect(() => {
     // Placeholder for future canteen debits; keep empty for now
@@ -163,7 +220,7 @@ export default function CanteenPage() {
     const credits = (walletTransactions || []).map(tx => ({
       id: tx.txID || tx.txId || tx.id || tx._id || Math.random().toString(36).slice(2),
       direction: 'credit',
-      amount: Number(tx.creditAmount || 0),
+      amount: Number(tx.amount ?? tx.creditAmount ?? tx.debitAmount ?? 0),
       studentRoll: tx.studentRoll,
       items: tx.items || [],
       description: Array.isArray(tx.items) && tx.items.length
@@ -192,7 +249,7 @@ export default function CanteenPage() {
   const scannerInstanceRef = useRef(null);
   const scanLockRef = useRef(false); // Lock to prevent duplicate scans during processing
   const [isCharging, setIsCharging] = useState(false);
-  const [weeklyLimitExceeded, setWeeklyLimitExceeded] = useState(false); // Flag to track if weekly limit was exceeded
+  const [manualStudentId, setManualStudentId] = useState(''); // For manual student ID entry
 
   const API_BASE = import.meta.env.VITE_API_BASE_URL || (import.meta.env.DEV ? 'http://localhost:5000' : `${window.location.protocol}//${window.location.hostname}:5000`);
   // Canteen document id to credit on successful payment. Override with Vite env VITE_CANTEEN_ID
@@ -209,9 +266,10 @@ export default function CanteenPage() {
     const res = await fetch(`${API_BASE}/api/studentdetails/${encodeURIComponent(studentId)}`);
     if (!res.ok) throw new Error('Failed to fetch student wallet');
     const js = await res.json();
-    const coins = typeof js.coins === 'number' ? js.coins : Number(js.coins || 0);
-    if (!Number.isFinite(coins)) throw new Error('Invalid wallet balance');
-    return coins;
+    // Use totalCoins (wallet_balance + coins) if available so canteen purchases use parent wallet first
+    const total = (typeof js.totalCoins === 'number') ? js.totalCoins : (Number(js.coins || 0) + Number(js.wallet_balance || 0));
+    if (!Number.isFinite(total)) throw new Error('Invalid wallet balance');
+    return total;
   }
 
   async function updateStudentWallet(studentId, amount) {
@@ -219,7 +277,7 @@ export default function CanteenPage() {
     const res = await fetch(`${API_BASE}/api/studentdetails/${encodeURIComponent(studentId)}/deduct`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ amount, totalAmount: amount, items, canteenId: CANTEEN_ID })
+      body: JSON.stringify({ totalAmount: amount, discountAmount: amount, items, canteenId: CANTEEN_ID })
     });
     const js = await res.json().catch(() => ({}));
     if (!res.ok) {
@@ -229,7 +287,7 @@ export default function CanteenPage() {
     if (js && js.tampered) {
       throw new Error('Security Alert: Canteen value was modified. Purchase blocked.');
     }
-    return { updatedStudent: js, transaction: js.transaction };
+    return { updatedStudent: js.student || js, transaction: js.transaction };
   }
 
   async function updateCanteenWallet(amountToAdd = 0) {
@@ -266,7 +324,7 @@ export default function CanteenPage() {
       await saveTransactionToLedger(transaction || { studentId, amount, totalAmount: amount, items: itemsList });
       try {
         await saveCanteenTransaction({
-          txHash: transaction?._id || transaction?.id || transaction?.txHash,
+          txHash: transaction?.txID || transaction?._id || transaction?.id || transaction?.txHash,
           studentId,
           items: itemsList,
           subtotal: amount,
@@ -276,9 +334,39 @@ export default function CanteenPage() {
         console.error('Failed to persist canteen transaction to Firestore', e);
       }
 
+      // Keep the canteen history UI up to date immediately.
+      const newCreditTx = {
+        txID: transaction?.txID || transaction?._id || transaction?.txId || transaction?.id || Math.random().toString(36).slice(2),
+        id: transaction?.txID || transaction?._id || transaction?.txId || transaction?.id || Math.random().toString(36).slice(2),
+        direction: 'credit',
+        amount: Number(transaction?.amount ?? transaction?.creditAmount ?? amount),
+        creditAmount: Number(transaction?.creditAmount ?? transaction?.amount ?? amount),
+        studentRoll: transaction?.studentRoll || studentId,
+        studentName: transaction?.studentName || '',
+        items: transaction?.items || itemsList,
+        description: transaction?.description || `Received ${amount} ED from ${studentId}`,
+        timestamp: transaction?.timestamp || new Date().toISOString(),
+        status: transaction?.status || 'completed',
+        type: 'credit',
+        role: 'canteen'
+      };
+      setWalletTransactions(prev => [newCreditTx, ...(prev || [])]);
+      setCanteenTransactions(prev => [newCreditTx, ...(prev || [])]);
+
       const nextCoins = typeof updatedStudent?.coins === 'number' ? updatedStudent.coins : currentBalance - amount;
-      setStudent(prev => prev ? { ...prev, coins: nextCoins } : { id: studentId, coins: nextCoins });
+      const nextWallet = typeof updatedStudent?.wallet_balance === 'number' ? updatedStudent.wallet_balance : (typeof updatedStudent?.wallet_balance === 'undefined' ? null : updatedStudent.wallet_balance);
+      const nextTotal = (typeof updatedStudent?.totalCoins === 'number') ? updatedStudent.totalCoins : (Number(nextCoins || 0) + Number(nextWallet || 0));
+      setStudent(prev => prev ? { ...prev, coins: nextCoins, wallet_balance: nextWallet, totalCoins: nextTotal } : { id: studentId, coins: nextCoins, wallet_balance: nextWallet, totalCoins: nextTotal });
       setMessage(`✅ Purchase completed. Paid ${amount} educoins.`);
+      await fetchCanteenWalletHistory();
+      try { localStorage.setItem('educoin:canteenTransactionUpdated', Date.now().toString()); } catch (e) { }
+      try { window.dispatchEvent(new Event('educoinCanteenTransactionUpdated')); } catch (e) { }
+      try {
+        const updatedStudentPayload = { coins: nextCoins, roll: studentId };
+        if (updatedStudent?._id) updatedStudentPayload._id = updatedStudent._id;
+        else if (student?._id) updatedStudentPayload._id = student._id;
+        window.dispatchEvent(new CustomEvent('studentUpdated', { detail: { student: updatedStudentPayload } }));
+      } catch (e) { }
       setCart({});
       setTimeout(() => {
         closeScanner();
@@ -395,9 +483,6 @@ export default function CanteenPage() {
       }
     } catch (e) { /* ignore */ }
 
-    // Reset weekly limit exceeded flag when closing scanner
-    setWeeklyLimitExceeded(false);
-
     if (delay && delay > 0) {
       setTimeout(() => setShowScanner(false), delay);
     } else {
@@ -411,7 +496,6 @@ export default function CanteenPage() {
     setScanning(true);
     setScanSuccess(false);
     setFetchedData(null);
-    setWeeklyLimitExceeded(false);
 
     // load UMD bundle if needed
     if (typeof window.Html5QrcodeScanner === 'undefined') {
@@ -457,41 +541,6 @@ export default function CanteenPage() {
         try { await scanner.clear(); } catch (e) { /* ignore */ }
 
         const studentId = decodedText.trim();
-        setMessage('Processing scan...');
-        
-        // 1. CHECK WEEKLY SCAN LIMIT FIRST - before loading any student details
-        // This prevents progression if the student has already used both scans this week
-        try {
-          const redeemRes = await fetch(`${API_BASE}/api/redeem-educoin`, {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ studentId, service: 'canteen' })
-          });
-          
-          if (redeemRes.status === 403) {
-            const data = await redeemRes.json();
-            // Weekly limit exceeded - block everything
-            setWeeklyLimitExceeded(true);
-            setMessage(data.message || 'Limit exceeded – weekly scan limit reached. Please try again next week.');
-            setStudent(null);
-            setFetchedData(null);
-            setScanning(false);
-            setScanSuccess(false);
-            setTimeout(() => closeScanner(), 2000);
-            return;
-          } else if (!redeemRes.ok) {
-            setMessage('Error checking weekly limit. Please try again.');
-            setTimeout(() => closeScanner(), 1500);
-            return;
-          }
-        } catch (err) {
-          console.error('Weekly limit check error:', err);
-          setMessage('Network error. Please try again.');
-          setTimeout(() => closeScanner(), 1500);
-          return;
-        }
-        
-        // 2. Only if weekly limit check passes, proceed to fetch student details
         setMessage('Fetching student...');
         const res = await fetch(`${API_BASE}/api/studentdetails/${encodeURIComponent(studentId)}`);
         if (!res.ok) {
@@ -503,8 +552,10 @@ export default function CanteenPage() {
         const name = data.name || '(no name)';
         const dept = data.department || data.dept || '(no dept)';
         const coins = typeof data.coins === 'number' ? data.coins : Number(data.coins || 0);
-        // Always include imageUrl in fetchedData and student
-        const studentObj = { id: studentId, name, department: dept, coins, imageUrl: data.imageUrl };
+        const wallet_balance = typeof data.wallet_balance === 'number' ? data.wallet_balance : Number(data.wallet_balance || 0);
+        const totalCoins = (typeof data.totalCoins === 'number') ? data.totalCoins : (coins + wallet_balance);
+        // Always include imageUrl and balances in fetchedData and student
+        const studentObj = { id: studentId, name, department: dept, coins, wallet_balance, totalCoins, imageUrl: data.imageUrl };
         setFetchedData(studentObj);
         setMessage('✅ Student loaded');
         setScanning(false);
@@ -546,6 +597,36 @@ export default function CanteenPage() {
     setShowScanner(true);
     // start async
     setTimeout(() => startScanner(), 50);
+  }
+
+  // Handle manual student ID entry
+  async function handleManualStudentId() {
+    const studentIdInput = (manualStudentId || '').trim();
+    if (!studentIdInput) {
+      setMessage('Please enter a student ID');
+      return;
+    }
+    setMessage('Processing...');
+    setManualStudentId('');
+    try {
+      const res = await fetch(`${API_BASE}/api/studentdetails/${encodeURIComponent(studentIdInput)}`);
+      if (!res.ok) {
+        setMessage('Student not found');
+        return;
+      }
+      const data = await res.json();
+      const name = data.name || '(no name)';
+      const dept = data.department || data.dept || '(no dept)';
+      const coins = typeof data.coins === 'number' ? data.coins : Number(data.coins || 0);
+      const wallet_balance = typeof data.wallet_balance === 'number' ? data.wallet_balance : Number(data.wallet_balance || 0);
+      const totalCoins = (typeof data.totalCoins === 'number') ? data.totalCoins : (coins + wallet_balance);
+      const studentObj = { id: studentIdInput, name, department: dept, coins, wallet_balance, totalCoins, imageUrl: data.imageUrl };
+      setStudent(studentObj);
+      setMessage('✅ Student loaded');
+    } catch (err) {
+      console.error(err);
+      setMessage('Error fetching student');
+    }
   }
 
   return (
@@ -648,7 +729,7 @@ export default function CanteenPage() {
                 </div>
                 <div className="mt-3 text-sm scanner-message">
                   {message && (
-                    <div className={weeklyLimitExceeded ? 'text-red-700 font-semibold' : 'text-gray-700'}>
+                    <div className="text-gray-700">
                       {message}
                     </div>
                   )}
@@ -668,13 +749,13 @@ export default function CanteenPage() {
                             <div className="dept text-sm text-gray-500">{student.department}</div>
                             <div className="mt-3">
                               <button
-                                disabled={isCharging || total<=0 || weeklyLimitExceeded}
+                                disabled={isCharging || total<=0}
                                 onClick={async () => {
                                   await processCanteenPurchase(student.id, total, buildItemsFromCart());
                                   window.alert('Payment confirmed');
                                 }}
-                                className={`mt-2 px-3 py-1 rounded ${isCharging || weeklyLimitExceeded ? 'bg-gray-300 text-gray-600' : 'bg-blue-600 text-white'}`}
-                                title={weeklyLimitExceeded ? 'Weekly scan limit reached' : 'Confirm this payment'}
+                                className={`mt-2 px-3 py-1 rounded ${isCharging ? 'bg-gray-300 text-gray-600' : 'bg-blue-600 text-white'}`}
+                                title="Confirm this payment"
                               >
                                 {isCharging ? 'Processing...' : `Confirm Payment (${total} educoins)`}
                               </button>
@@ -689,6 +770,30 @@ export default function CanteenPage() {
               <div className="text-sm text-gray-500">Click <span className="font-medium">Scan ID</span> on the left to open the scanner.</div>
             )}
           </div>
+          
+          {/* Manual Student ID Entry - Only show when scanner is open */}
+          {showScanner && (
+            <div className="mt-6 pt-4 border-t">
+              <h3 className="text-sm font-semibold mb-3">Or Enter Student ID Manually</h3>
+              <div className="flex gap-2">
+                <input
+                  type="text"
+                  placeholder="Enter student ID"
+                  value={manualStudentId}
+                  onChange={(e) => setManualStudentId(e.target.value)}
+                  onKeyPress={(e) => e.key === 'Enter' && handleManualStudentId()}
+                  className="border rounded p-2 flex-1"
+                />
+                <button
+                  onClick={handleManualStudentId}
+                  className="px-3 py-2 bg-blue-600 text-white rounded"
+                  disabled={total <= 0}
+                >
+                  Load
+                </button>
+              </div>
+            </div>
+          )}
         </div>
 
         {/* Combined canteen transactions block (credits + debits) */}
@@ -703,6 +808,7 @@ export default function CanteenPage() {
                 const amount = Number(tx.amount || 0);
                 const items = tx.items || [];
                 const studentRoll = tx.studentRoll || (tx.direction === 'credit' ? 'Unknown' : '—');
+                const studentName = tx.studentName || '';
 
                 return (
                   <div key={tx.id} className={`ledger-card ${tx.direction === 'credit' ? 'ledger-credit' : ''}`}>
@@ -718,7 +824,7 @@ export default function CanteenPage() {
                       <div style={{minWidth:0, flex: 1}}>
                         {tx.direction === 'credit' ? (
                           <div className="ledger-meta" style={{fontWeight:600, marginBottom: 4}}>
-                            🎓 From: <span style={{color: '#2563eb'}}>{studentRoll}</span>
+                            🎓 From: <span style={{color: '#2563eb'}}>{studentName ? `${studentName} (${studentRoll})` : studentRoll}</span>
                           </div>
                         ) : (
                           <div className="ledger-meta" style={{fontWeight:600, marginBottom: 4}}>

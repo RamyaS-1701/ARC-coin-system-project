@@ -1,6 +1,12 @@
-import { Routes, Route, useNavigate, useLocation } from "react-router-dom";
+import { Routes, Route, Navigate, useNavigate, useLocation } from "react-router-dom";
 import AdminLogin from "./admin/AdminLogin";
 import AdminDashboard from "./admin/AdminDashboard";
+import CanteenTransactionsPage from "./admin/CanteenTransactionsPage";
+import StationeryTransactionsPage from "./admin/StationeryTransactionsPage";
+import LibraryTransactionsPage from "./admin/LibraryTransactionsPage";
+import MonthlyReportsPage from "./admin/MonthlyReportsPage";
+import SimpleAnalytics from "./admin/SimpleAnalytics";
+import StudentTransactionsPage from "./admin/StudentTransactionsPage";
 import EventsManagement from "./admin/EventsManagement";
 import TeacherManager from "./admin/TeacherManager";
 import TeacherTimetable from "./admin/TeacherTimetable";
@@ -8,6 +14,7 @@ import StudentManagement from "./admin/StudentManagement";
 import BlockchainAdmin from "./admin/BlockchainAdmin";
 import StudentLogin from "./student/StudentLogin";
 import HomePage from "./student/HomePage";
+import StudentDashboard from "./student/StudentDashboard";
 import TeacherLogin from "./teacher/TeacherLogin";
 import TeacherProfile from "./teacher/TeacherProfile";
 import Attendance from "./teacher/Attendance";
@@ -19,13 +26,18 @@ import LibrarianLogin from "./library/LibrarianLogin";
 import LibraryDashboard from "./library/LibraryDashboard";
 import AddBooks from "./library/AddBooks";
 import IssueBook from "./library/IssueBook";
+import IssueBookModern from "./library/IssueBook_Modern";
 import DueList from "./library/DueList";
 import ReturnedList from "./library/ReturnedList";
 import Penalty from "./library/Penalty";
 import IssuedStudents from "./library/IssuedStudents";
 import StationaryLogin from "./stationary/StationaryLogin";
 import StationaryDashboard from "./stationary/StationaryDashboard";
+import ParentLogin from "./parent/ParentLogin";
+import ParentDashboard from "./parent/ParentDashboard";
 import EventDetails from "./EventDetails";
+import PlacementModule from "./student/PlacementModule";
+import DsaEditorPage from "./student/DsaEditorPage";
 
 const App = () => {
   const navigate = useNavigate();
@@ -38,15 +50,16 @@ const App = () => {
     }
   };
 
-  // Determine current user type based on route
-  const getCurrentUserType = () => {
+  // Determine current user type path based on route
+  const getCurrentUserPath = () => {
     const path = location.pathname;
-    if (path.includes('/admin')) return 'admin';
-    if (path.includes('/teacher')) return 'teacher';
-    if (path.includes('/student')) return 'student';
-    if (path.includes('/canteen')) return 'canteen';
-    if (path.includes('/library')) return 'library';
-    if (path.includes('/stationary')) return 'stationary';
+    if (path.includes('/admin')) return '/admin/login';
+    if (path.includes('/teacher')) return '/teacher/login';
+    if (path.includes('/student')) return '/student/login';
+    if (path.includes('/canteen')) return '/canteen/login';
+    if (path.includes('/library')) return '/library/login';
+    if (path.includes('/stationary')) return '/stationary/login';
+    if (path.includes('/parent')) return '/parent/login';
     return '';
   };
 
@@ -113,7 +126,7 @@ const App = () => {
                   fontSize: "1rem",
                   transition: "all 0.2s ease"
                 }}
-                value={getCurrentUserType()}
+                value={getCurrentUserPath()}
                 onChange={handleDropdownChange}
                 title="User Type Dropdown"
                 onMouseEnter={(e) => e.target.style.backgroundColor = "rgba(255, 255, 255, 0.2)"}
@@ -130,6 +143,9 @@ const App = () => {
                 </option>
                 <option value="/student/login" style={{ backgroundColor: "#1f2937" }}>
                   🎓 Student
+                </option>
+                <option value="/parent/login" style={{ backgroundColor: "#1f2937" }}>
+                  👨‍👩‍👧‍👦 Parent
                 </option>
                 <option value="/canteen/login" style={{ backgroundColor: "#1f2937" }}>
                   🍽️ Canteen
@@ -156,18 +172,24 @@ const App = () => {
         <Routes>
           <Route path="/" element={<StudentLogin />} />
           <Route path="/student/login" element={<StudentLogin />} />
+          <Route path="/student" element={<HomePage />} />
+          <Route path="/student/dashboard" element={<HomePage />} />
           <Route path="/teacher/login" element={<TeacherLogin />} />
           <Route path="/teacher/:id" element={<TeacherProfile />} />
           <Route path="/teacher/:id/attendance" element={<Attendance />} />
           <Route path="/teacher/:id/internal-marks" element={<InternalMarks />} />
-          <Route path="/student" element={<HomePage />} />
+          <Route path="/student/placement" element={<PlacementModule />} />
+          <Route path="/student/placement/dsa" element={<DsaEditorPage />} />
+          
+          <Route path="/parent/login" element={<ParentLogin />} />
+          <Route path="/parent/dashboard" element={<ParentDashboard />} />
           <Route path="/assets" element={<AssetsPreview />} />
           <Route path="/canteen/login" element={<CanteenLogin />} />
           <Route path="/canteen" element={<CanteenPage />} />
           <Route path="/library/login" element={<LibrarianLogin />} />
           <Route path="/library" element={<LibraryDashboard />} />
           <Route path="/library/add-books" element={<AddBooks />} />
-          <Route path="/library/issue-book" element={<IssueBook />} />
+          <Route path="/library/issue-book" element={<IssueBookModern />} />
           <Route path="/library/issued-students" element={<IssuedStudents />} />
           <Route path="/library/due-list" element={<DueList />} />
           <Route path="/library/returned-list" element={<ReturnedList />} />
@@ -177,12 +199,20 @@ const App = () => {
           <Route path="/event/:id" element={<EventDetails />} />
           <Route path="/admin/login" element={<AdminLogin />} />
           <Route path="/admin/dashboard" element={<AdminDashboard />} />
+          <Route path="/admin/transactions/canteen" element={<CanteenTransactionsPage />} />
+          <Route path="/admin/transactions/stationery" element={<StationeryTransactionsPage />} />
+          <Route path="/admin/transactions/library" element={<LibraryTransactionsPage />} />
+          <Route path="/admin/transactions/students" element={<StudentTransactionsPage />} />
+          <Route path="/admin/reports/monthly" element={<MonthlyReportsPage />} />
+          <Route path="/admin/analytics" element={<SimpleAnalytics />} />
+          <Route path="/admin/leaderboard" element={<Navigate to="/admin/dashboard" replace />} />
           <Route path="/admin/events" element={<EventsManagement />} />
           <Route path="/admin/teacher-management" element={<TeacherManager />} />
           <Route path="/admin/teacher/:id/timetable" element={<TeacherTimetable />} />
           <Route path="/admin/student-management" element={<StudentManagement />} />
           <Route path="/admin/blockchain" element={<BlockchainAdmin />} />
           <Route path="/admin/main" element={<AdminDashboard />} />
+          
         </Routes>
       </div>
     </div>

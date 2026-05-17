@@ -3,7 +3,6 @@ import '../canteen/CanteenScanner.css';
 
 // Contract (inputs/outputs):
 // - Scans a barcode/QR code using the laptop camera and reads the string (e.g., "STU001").
-// - Checks weekly scan limit (max 2 scans per Monday-Saturday week)
 // - Looks up the document with id === scanned text in `students` collection.
 // - Displays name and department
 // - Shows a success message and allows user to confirm or scan again.
@@ -19,7 +18,6 @@ export default function StationaryScanner({ open, onClose, onScanned }) {
   const [scanning, setScanning] = useState(false);
   const [scanSuccess, setScanSuccess] = useState(false);
   const [fetchedData, setFetchedData] = useState(null);
-  const [weeklyLimitExceeded, setWeeklyLimitExceeded] = useState(false);
 
   const API_BASE = import.meta.env.VITE_API_BASE_URL || (import.meta.env.DEV ? 'http://localhost:5000' : `${window.location.protocol}//${window.location.hostname}:5000`);
   const [apiStatus, setApiStatus] = useState({ base: API_BASE, last: null });
@@ -73,7 +71,6 @@ export default function StationaryScanner({ open, onClose, onScanned }) {
     setScanning(false);
     setScanSuccess(false);
     setIsProcessing(false);
-    setWeeklyLimitExceeded(false);
     if (typeof onClose === 'function') {
       try { onClose(); } catch (e) { /* ignore */ }
     }
@@ -153,7 +150,6 @@ export default function StationaryScanner({ open, onClose, onScanned }) {
       scanLockRef.current = true;
       setIsProcessing(true);
       setMessage("Processing...");
-      setWeeklyLimitExceeded(false);
 
       try {
         await html5QrcodeScanner.clear();
@@ -164,40 +160,7 @@ export default function StationaryScanner({ open, onClose, onScanned }) {
       try {
         const studentId = decodedText.trim();
         
-        // 1. Check weekly scan limit FIRST
-        let redeemRes;
-        try {
-          redeemRes = await fetch(`${API_BASE}/api/redeem-educoin`, {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ studentId, service: 'stationery' })
-          });
-        } catch (err) {
-          setMessage('Network error. Please try again.');
-          setIsProcessing(false);
-          scanLockRef.current = false;
-          return;
-        }
-        
-        if (redeemRes.status === 403) {
-          const data = await redeemRes.json();
-          setWeeklyLimitExceeded(true);
-          setMessage(data.message || 'Limit exceeded – weekly stationery scan limit reached. Please try again next week.');
-          setStudent(null);
-          setFetchedData(null);
-          setIsProcessing(false);
-          setScanning(false);
-          setScanSuccess(false);
-          scanLockRef.current = false;
-          return;
-        } else if (!redeemRes.ok) {
-          setMessage('Redemption error. Please try again.');
-          setIsProcessing(false);
-          scanLockRef.current = false;
-          return;
-        }
-        
-        // 2. Fetch student details only if weekly limit check passes
+        // Fetch student details
         const url = `${API_BASE}/api/studentdetails/${encodeURIComponent(studentId)}`;
         let res;
         try {
@@ -308,7 +271,7 @@ export default function StationaryScanner({ open, onClose, onScanned }) {
 
           <div className="mt-4">
             {message && (
-              <div className={`text-sm ${weeklyLimitExceeded ? 'text-red-700 font-semibold' : 'text-green-700'}`}>
+              <div className="text-sm text-green-700">
                 {message}
               </div>
             )}

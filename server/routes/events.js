@@ -122,6 +122,23 @@ router.post('/:id/participants', async (req, res) => {
     if (!ev) return res.status(404).json({ success: false, message: 'Event not found' });
     if (ev.status !== 'approved') return res.status(400).json({ success: false, message: 'Event must be approved before adding participants' });
 
+    // Prevent adding participants to past events
+    if (ev.eventDate) {
+      const now = new Date();
+      const start = new Date(ev.eventDate);
+      // Prevent adding participants at or after the start time
+      if (now >= start) return res.status(400).json({ success: false, message: 'Participant registration closed: event has started or passed' });
+    }
+
+    // Respect participant limit fields if present on the event document
+    const capacity = (typeof ev.participantLimit === 'number' && ev.participantLimit > 0) ? ev.participantLimit
+      : (typeof ev.maxParticipants === 'number' && ev.maxParticipants > 0) ? ev.maxParticipants
+      : (typeof ev.capacity === 'number' && ev.capacity > 0) ? ev.capacity
+      : null;
+    if (capacity !== null && (ev.participants || []).length >= capacity) {
+      return res.status(400).json({ success: false, message: 'Cannot add participants: participant limit reached' });
+    }
+
     // Normalize ids
     const uniq = [...new Set(studentIds.map(s => String(s)))] ;
 

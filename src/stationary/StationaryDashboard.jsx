@@ -3,17 +3,30 @@ import './StationaryDashboard.css';
 import StationaryScanner from './StationaryScanner';
 
 export default function StationaryDashboard() {
-  const [items, setItems] = useState([
+  const DEFAULT_ITEMS = [
     { id: 'pencil', name: 'Pencil', price: 2 },
     { id: 'notebook', name: 'Notebook', price: 10 },
     { id: 'pen', name: 'Ball Pen', price: 3 },
-  ]);
+  ];
+
+  // Load items from localStorage on mount, fallback to defaults
+  const [items, setItems] = useState(() => {
+    try {
+      const stored = localStorage.getItem('stationaryItems');
+      return stored ? JSON.parse(stored) : DEFAULT_ITEMS;
+    } catch (e) {
+      console.error('Error loading items from localStorage:', e);
+      return DEFAULT_ITEMS;
+    }
+  });
+
   const [newItemName, setNewItemName] = useState('');
   const [newItemPrice, setNewItemPrice] = useState('');
   const [editingId, setEditingId] = useState(null);
   const [editingName, setEditingName] = useState('');
   const [editingPrice, setEditingPrice] = useState('');
 
+  const [manualStudentId, setManualStudentId] = useState('');
   const [cart, setCart] = useState({});
   function buildItemsFromCart() {
     const ids = Object.keys(cart).filter(k => cart[k] && cart[k] > 0);
@@ -45,6 +58,15 @@ export default function StationaryDashboard() {
 
   const API_BASE = import.meta.env.VITE_API_BASE_URL || (import.meta.env.DEV ? 'http://localhost:5000' : `${window.location.protocol}//${window.location.hostname}:5000`);
 
+  // Save items to localStorage whenever they change
+  useEffect(() => {
+    try {
+      localStorage.setItem('stationaryItems', JSON.stringify(items));
+    } catch (e) {
+      console.error('Error saving items to localStorage:', e);
+    }
+  }, [items]);
+
   // CRUD handlers
   function addItem() {
     const name = (newItemName || '').trim();
@@ -75,9 +97,19 @@ export default function StationaryDashboard() {
   function handleOpenScanner(){ setScannerOpen(true); setScannerMessage(''); }
   function handleCloseScanner(){ setScannerOpen(false); setScannerMessage('Click Scan ID on the left to open the scanner.'); }
 
+  // Handle manual student ID entry
+  async function handleManualStudentIdEntry() {
+    const studentIdInput = (manualStudentId || '').trim();
+    if (!studentIdInput) {
+      setScannerMessage('Please enter a student ID');
+      return;
+    }
+    setScannerMessage('Processing...');
+    setManualStudentId('');
+    await handleScannedId(studentIdInput);
+  }
+
   async function handleScannedId(scannedId){
-    // Note: Weekly limit is already checked when scanning student ID via /api/redeem-educoin
-    // in StationaryScanner.jsx. If we reach here, the student has passed the limit check.
     setScannerMessage('Fetching student...');
     try{
       // Always use the main studentdetails endpoint
@@ -89,7 +121,8 @@ export default function StationaryDashboard() {
       const j = await res.json();
       const name = j.name || j.studentName || '(no name)';
       const balance = typeof j.balance === 'number' ? j.balance : (typeof j.coins === 'number' ? j.coins : Number(j.coins || 0));
-      setCurrentStudent({ id: scannedId, name, balance });
+      const normalizedId = String(j.id || j._id || j.roll || scannedId || '').trim();
+      setCurrentStudent({ id: normalizedId, name, balance });
       setScannerMessage('Student loaded — confirm purchase');
     } catch (err) {
       console.error(err);
@@ -111,8 +144,9 @@ export default function StationaryDashboard() {
   useEffect(()=>{ fetchStationarySummary(); }, []);
 
   async function confirmPurchase(studentIdArg){
-    const studentIdToUse = studentIdArg || (currentStudent && currentStudent.id);
-    if (!studentIdToUse || typeof studentIdToUse !== 'string' || studentIdToUse.length < 2) {
+    const normalizedStudentId = String(studentIdArg ?? currentStudent?.id ?? currentStudent?.roll ?? currentStudent?._id ?? '').trim();
+    const studentIdToUse = normalizedStudentId;
+    if (!studentIdToUse || studentIdToUse.length < 1) {
       setScannerMessage('No valid student loaded');
       console.error('Invalid studentIdToUse:', studentIdToUse, currentStudent);
       return;
@@ -120,18 +154,29 @@ export default function StationaryDashboard() {
     
     setProcessing(true);
     try{
-      const amountToSend = Number(deductAmount || 0) > 0 ? Number(deductAmount) : total;
-      if (!amountToSend || amountToSend <= 0) {
-        setScannerMessage('Enter an amount to deduct or add items to cart');
+      const totalAmount = total;
+      const discountAmount = Number(deductAmount || 0);
+      if (!totalAmount || totalAmount <= 0) {
+        setScannerMessage('Add items to cart before confirming purchase');
+        setProcessing(false);
+        return;
+      }
+      if (!Number.isFinite(discountAmount) || discountAmount < 0) {
+        setScannerMessage('Enter a valid discount amount');
+        setProcessing(false);
+        return;
+      }
+      if (discountAmount > totalAmount) {
+        setScannerMessage('Discount cannot exceed total amount');
         setProcessing(false);
         return;
       }
 
       // Robust debug log for POST data
-      console.log('Confirming payment:', { studentIdToUse, typeofStudentId: typeof studentIdToUse, amountToSend, items: buildItemsFromCart(), currentStudent });
+      console.log('Confirming payment:', { studentIdToUse, typeofStudentId: typeof studentIdToUse, totalAmount, discountAmount, items: buildItemsFromCart(), currentStudent });
 
       const res = await fetch(`${API_BASE}/confirmPayment`, {
-        method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ studentId: studentIdToUse, totalAmount: amountToSend, items: buildItemsFromCart() })
+        method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ studentId: studentIdToUse, totalAmount, discountAmount, items: buildItemsFromCart() })
       });
       
       if (!res.ok) {
@@ -145,7 +190,7 @@ export default function StationaryDashboard() {
       const j = await res.json();
       console.log('[StationaryDashboard] Payment success:', j);
       // Show success alert
-      const successMsg = j.message || 'Payment Successful! EduCoins deducted from student and credited to stationary.';
+      const successMsg = j.message || 'Payment successful. EduCoin discount applied and payment recorded.';
       setScannerMessage('✅ ' + successMsg);
       try { window.alert('✅ SUCCESS!\n\n' + successMsg); } catch (e) { /* ignore */ }
       
@@ -206,9 +251,35 @@ export default function StationaryDashboard() {
         </div>
       </div>
       <div className="stationary-left">
-        <h3>Scanner</h3>
-  <StationaryScanner open={scannerOpen} onClose={handleCloseScanner} onScanned={handleScannedId} onConfirm={confirmPurchase} />
-        {scannerMessage && <div className="muted">{scannerMessage}</div>}
+        {scannerOpen && (
+          <>
+            <h3>Scanner</h3>
+            <StationaryScanner open={scannerOpen} onClose={handleCloseScanner} onScanned={handleScannedId} onConfirm={confirmPurchase} />
+            {scannerMessage && <div className="muted">{scannerMessage}</div>}
+            
+            {/* Manual Student ID Entry */}
+            <div style={{ marginTop: 16, paddingTop: 12, borderTop: '1px solid #e5e7eb' }}>
+              <div style={{ fontSize: 13, fontWeight: 600, marginBottom: 8 }}>Or Enter Student ID</div>
+              <div style={{ display: 'flex', gap: 8 }}>
+                <input
+                  type="text"
+                  placeholder="Enter student ID"
+                  value={manualStudentId}
+                  onChange={(e) => setManualStudentId(e.target.value)}
+                  onKeyPress={(e) => e.key === 'Enter' && handleManualStudentIdEntry()}
+                  style={{ padding: '8px 10px', border: '1px solid #e6e9ee', borderRadius: 6, flex: 1, background: '#fff' }}
+                />
+                <button
+                  onClick={handleManualStudentIdEntry}
+                  style={{ padding: '8px 12px', background: '#4f46e5', color: 'white', border: 'none', borderRadius: 6, cursor: 'pointer', fontWeight: 500 }}
+                  disabled={total <= 0}
+                >
+                  Load
+                </button>
+              </div>
+            </div>
+          </>
+        )}
 
         {/* Show brief student details on the left as well and allow confirming from here */}
         {currentStudent && (
@@ -218,7 +289,7 @@ export default function StationaryDashboard() {
               <div>ID: {currentStudent.id}</div>
                 <div>Name: {currentStudent.name}</div>
               <div style={{ marginTop: 8 }}>
-                <button className="btn confirm orange" onClick={() => confirmPurchase()} disabled={processing || (Number(deductAmount || 0) <= 0 && total <= 0)}>{processing? 'Processing...': `Confirm Payment (${Number(deductAmount || total || 0)} educoins)`}</button>
+                <button className="btn confirm orange" onClick={() => confirmPurchase()} disabled={processing || total <= 0}>{processing ? 'Processing...' : `Confirm Payment (total ${total}, discount ${Number(deductAmount || 0)})`}</button>
               </div>
             </div>
           </div>
@@ -279,12 +350,14 @@ export default function StationaryDashboard() {
                 <div className="student-name">{currentStudent.name}</div>
             
                 <div style={{ marginTop: 8, display: 'flex', gap: 8, alignItems: 'center' }}>
-                  <label style={{ fontSize: 13, color: '#374151' }}>Amount to deduct</label>
+                  <label style={{ fontSize: 13, color: '#374151' }}>EduCoin discount</label>
                   <input type="number" min="0" placeholder={String(total || 0)} value={deductAmount} onChange={e=>setDeductAmount(e.target.value)} style={{ width: 120, padding:6, borderRadius:6, border:'1px solid #E6E6E6' }} />
                 </div>
-                <button className="btn confirm orange" onClick={() => confirmPurchase()} disabled={processing || (Number(deductAmount || 0) <= 0 && total <= 0)}>{processing? 'Processing...': `Confirm Payment (${Number(deductAmount || total || 0)} educoins)`}</button>
+                <button className="btn confirm orange" onClick={() => confirmPurchase()} disabled={processing || total <= 0}>
+                  {processing ? 'Processing...' : `Confirm Payment (total ${total}, discount ${Number(deductAmount || 0)})`}
+                </button>
               </div>
-            ) : (
+            ) : scannerOpen && (
               <div className="muted">Scan a student's ID to load details here.</div>
             )}
       </div>

@@ -2,17 +2,17 @@
 .student-dashboard {
   min-height: 100vh;
   background-color: #f3f4f6;
-  padding: 2rem;
+  padding: 1.5rem 1rem;
   font-family: "Segoe UI", Tahoma, Geneva, Verdana, sans-serif;
 }
 
 /* Page Title */
 .page-title {
   text-align: center;
-  font-size: 2rem;
+  font-size: 1.8rem;
   font-weight: 800;
   color: #4f46e5;
-  margin-bottom: 2rem;
+  margin-bottom: 1.5rem;
 }
 
 /* Card */
@@ -21,7 +21,8 @@
   border-radius: 1rem;
   padding: 1.5rem 2rem;
   box-shadow: 0 8px 25px rgba(0, 0, 0, 0.1);
-  max-width: 1000px;
+  max-width: 100%;
+  width: 100%;
   margin: 0 auto;
   border-top: 6px solid #4f46e5;
 }
@@ -72,6 +73,8 @@
 /* Table Section */
 .table-container {
   margin-top: 1rem;
+  border-radius: 0.5rem;
+  overflow: hidden;
 }
 
 .table-title {
@@ -81,21 +84,57 @@
   margin-bottom: 0.8rem;
 }
 
+.student-status-filters {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.6rem;
+  margin: 0 0 0.9rem 0;
+}
+
+.status-filter-btn {
+  border: 1px solid #d1d5db;
+  background: #f3f4f6;
+  color: #374151;
+  border-radius: 999px;
+  padding: 0.4rem 0.85rem;
+  font-size: 0.8rem;
+  font-weight: 600;
+  cursor: pointer;
+  transition: all 0.2s ease;
+}
+
+.status-filter-btn:hover {
+  transform: translateY(-1px);
+}
+
+.status-filter-btn.active {
+  background: #4f46e5;
+  border-color: #4f46e5;
+  color: #ffffff;
+}
+
 /* Table */
+
 .student-table {
   width: 100%;
   border-collapse: collapse;
   background-color: white;
   border-radius: 0.5rem;
   overflow: hidden;
+  /* allow columns to size naturally but respect max-widths defined per-column */
+  table-layout: auto;
 }
 
 .student-table th,
 .student-table td {
   text-align: left;
-  padding: 0.8rem 1rem;
+  padding: 0.46rem 0.45rem; /* reduced padding */
   border-bottom: 1px solid #e5e7eb;
-  font-size: 0.95rem;
+  font-size: 0.78rem; /* slightly smaller */
+  word-break: break-word;
+  overflow-wrap: anywhere; /* allow long emails to wrap */
+  white-space: normal;
+  line-height: 1.1;
 }
 
 .student-table th {
@@ -103,16 +142,195 @@
   color: #4f46e5;
   font-weight: 700;
   text-transform: uppercase;
-  letter-spacing: 0.03em;
+  letter-spacing: 0.02em;
+  font-size: 0.75rem;
 }
 
 .student-table tr:hover {
   background-color: #f3f4f6;
 }
 
-.student-table td.coins {
+.student-row-inactive {
+  opacity: 0.58;
+  background: #f9fafb;
+}
+
+.status-tag {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  padding: 0.18rem 0.5rem;
+  border-radius: 999px;
+  font-size: 0.68rem;
   font-weight: 700;
-  color: #16a34a;
+  margin-left: 0.4rem;
+  border: 1px solid transparent;
+}
+
+.status-tag.active {
+  background: #dcfce7;
+  color: #166534;
+  border-color: #86efac;
+}
+
+.status-tag.inactive {
+  background: #e5e7eb;
+  color: #374151;
+  border-color: #d1d5db;
+}
+
+/* Column width optimization (compact, use max-width where appropriate) */
+.col-photo { width: 48px; max-width: 48px; }
+.col-name { max-width: 160px; }
+.col-roll { max-width: 72px; text-align: center; }
+.col-dept { max-width: 110px; }
+.col-section { max-width: 60px; }
+.col-sem { max-width: 48px; text-align: center; }
+.col-email { max-width: 200px; }
+.col-parent-name { max-width: 160px; }
+.col-parent-phone { max-width: 110px; }
+.col-parent-email { max-width: 200px; }
+.col-coins { max-width: 80px; min-width: 60px; text-align: center; }
+.col-status { max-width: 92px; text-align: center; }
+.col-actions { max-width: 80px; text-align: center; }
+
+/* Ensure email and long text wrap */
+.student-table td.col-email,
+.student-table td.col-parent-email {
+  word-break: break-word;
+  white-space: normal;
+}
+
+/* Center numeric columns for better readability */
+.student-table td.col-roll,
+.student-table td.col-sem,
+.student-table td.col-coins,
+.student-table td.col-actions {
+  text-align: center;
+}
+
+/* Mobile labels (hidden by default) */
+.mobile-label {
+  display: none;
+  font-weight: 600;
+  color: #4f46e5;
+  margin-right: 0.2rem;
+}
+
+/* Responsive Design: Tablet (1024px and below) */
+@media (max-width: 1024px) {
+  .col-parent-phone { display: none; }
+  .col-parent-email { display: none; }
+  
+  .col-email { width: 14%; }
+  .col-parent-name { width: 14%; }
+  .col-actions { width: 10%; }
+}
+
+/* Responsive Design: Small Tablet (768px and below) */
+@media (max-width: 768px) {
+  .student-dashboard {
+    padding: 1rem 0.5rem;
+  }
+  
+  .page-title {
+    font-size: 1.5rem;
+    margin-bottom: 1rem;
+  }
+  
+  .card {
+    padding: 1rem 0.8rem;
+  }
+  
+  .card-header {
+    flex-direction: column;
+    gap: 1rem;
+  }
+  
+  .header-left {
+    width: 100%;
+  }
+  
+  .add-btn {
+    width: 100%;
+    justify-content: center;
+  }
+  
+  .student-table th,
+  .student-table td {
+    padding: 0.5rem 0.3rem;
+    font-size: 0.75rem;
+  }
+  
+  .student-table th {
+    font-size: 0.7rem;
+  }
+  
+  .col-dept { display: none; }
+  .col-section { display: none; }
+  .col-parent-email { display: none; }
+  
+  .col-name { width: 14%; }
+  .col-roll { width: 10%; }
+  .col-sem { width: 7%; }
+  .col-email { width: 12%; }
+  .col-parent-name { width: 14%; }
+  .col-parent-phone { width: 11%; }
+  .col-coins { width: 8%; }
+  .col-actions { width: 10%; }
+  
+  .mobile-label {
+    display: inline;
+  }
+}
+
+/* Responsive Design: Mobile (480px and below) */
+@media (max-width: 480px) {
+  .student-dashboard {
+    padding: 0.8rem 0.4rem;
+  }
+  
+  .page-title {
+    font-size: 1.3rem;
+    margin-bottom: 1rem;
+  }
+  
+  .card {
+    padding: 0.8rem 0.6rem;
+  }
+  
+  .header-left h2 {
+    font-size: 1.1rem;
+  }
+  
+  .student-table th,
+  .student-table td {
+    padding: 0.4rem 0.25rem;
+    font-size: 0.7rem;
+  }
+  
+  .student-table th {
+    font-size: 0.65rem;
+    padding: 0.4rem 0.2rem;
+  }
+  
+  .col-photo { width: 5%; }
+  .col-name { width: 18%; }
+  .col-roll { width: 12%; }
+  .col-dept { display: none; }
+  .col-section { display: none; }
+  .col-sem { display: none; }
+  .col-email { display: none; }
+  .col-parent-name { width: 16%; }
+  .col-parent-phone { display: none; }
+  .col-parent-email { display: none; }
+  .col-coins { width: 10%; }
+  .col-actions { width: 12%; }
+  
+  .mobile-label {
+    display: inline;
+    font-size: 0.6rem;
+  }
 }
 
 .empty-msg {
@@ -142,7 +360,9 @@
   border-radius: 1rem;
   padding: 1.5rem 2rem;
   width: 90%;
-  max-width: 450px;
+  max-width: 600px;
+  max-height: 90vh;
+  overflow-y: auto;
   box-shadow: 0 10px 25px rgba(0, 0, 0, 0.2);
   animation: fadeIn 0.3s ease;
 }
@@ -220,6 +440,38 @@
 
 .submit-btn:hover {
   background-color: #4338ca;
+}
+
+/* Edit and Delete Buttons */
+.edit-btn,
+.delete-btn {
+  background: none;
+  border: none;
+  cursor: pointer;
+  padding: 0.3rem;
+  border-radius: 0.4rem;
+  transition: all 0.2s ease;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.edit-btn {
+  color: #3b82f6;
+}
+
+.edit-btn:hover {
+  background-color: rgba(59, 130, 246, 0.1);
+  color: #1e40af;
+}
+
+.delete-btn {
+  color: #ef4444;
+}
+
+.delete-btn:hover {
+  background-color: rgba(239, 68, 68, 0.1);
+  color: #dc2626;
 }
 
 @keyframes fadeIn {

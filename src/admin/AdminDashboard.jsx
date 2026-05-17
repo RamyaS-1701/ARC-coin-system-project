@@ -1,7 +1,7 @@
 
 
 import React, { useState, useEffect } from "react";
-import { BarChart3, Users, Briefcase, ChevronRight, Calendar } from "lucide-react";
+import { BarChart3, Users, Briefcase, ChevronRight, Calendar, LineChart } from "lucide-react";
 import { useNavigate } from "react-router-dom";
 import AdminNotifications from './AdminNotifications';
 
@@ -69,6 +69,9 @@ export default function AdminDashboard() {
     } else if (destination === "Events") {
       navigate('/admin/events');
       setLastAction(`Navigated to Event Management`);
+    } else if (destination === "Analytics") {
+      navigate('/admin/analytics');
+      setLastAction(`Navigated to Analytics Dashboard`);
     } else {
       const message = `Navigating to ${destination} Management...`;
       console.log(message);
@@ -139,7 +142,19 @@ export default function AdminDashboard() {
             </div>
             <ChevronRight size={24} color="#ef4444" />
           </button>
+
+          <button
+            onClick={() => handleNavigation("Analytics")}
+            className="nav-button analytics"
+          >
+            <div className="btn-content">
+              <LineChart size={36} color="#0f4bcf" />
+              <span>View Analytics</span>
+            </div>
+            <ChevronRight size={24} color="#0f4bcf" />
+          </button>
         </div>
+
       </div>
 
       {/* Admin notifications panel */}
@@ -235,6 +250,7 @@ export default function AdminDashboard() {
           display: grid;
           grid-template-columns: 1fr;
           gap: 1.5rem;
+          margin-bottom: 2.5rem;
         }
 
         @media (min-width: 768px) {
@@ -300,6 +316,17 @@ export default function AdminDashboard() {
           box-shadow: 0 5px 15px rgba(239, 68, 68, 0.3);
         }
 
+        .nav-button.analytics {
+          border-color: #bfdbfe;
+          background: linear-gradient(135deg, #eff6ff, #dbeafe);
+        }
+
+        .nav-button.analytics:hover {
+          background: linear-gradient(135deg, #dbeafe, #bfdbfe);
+          box-shadow: 0 8px 18px rgba(15, 75, 207, 0.28);
+          transform: translateY(-1px);
+        }
+
         .status-box {
           margin-top: 2rem;
           padding: 1rem;
@@ -311,6 +338,87 @@ export default function AdminDashboard() {
           width: 100%;
           max-width: 900px;
           box-shadow: 0 3px 8px rgba(0, 0, 0, 0.1);
+        }
+
+        .section-header {
+          margin: 1rem 0 1.25rem;
+          text-align: left;
+        }
+
+        .section-header h2 {
+          font-size: 1.45rem;
+          font-weight: 800;
+          color: #111827;
+          margin: 0;
+        }
+
+        .section-header p {
+          margin: 0.35rem 0 0;
+          color: #6b7280;
+        }
+
+        .record-grid {
+          display: grid;
+          grid-template-columns: 1fr;
+          gap: 1rem;
+        }
+
+        @media (min-width: 768px) {
+          .record-grid {
+            grid-template-columns: repeat(2, 1fr);
+          }
+        }
+
+        @media (min-width: 1100px) {
+          .record-grid {
+            grid-template-columns: repeat(3, 1fr);
+          }
+        }
+
+        .record-card {
+          text-align: left;
+          padding: 1.15rem;
+          border-radius: 1rem;
+          border: 1px solid #e5e7eb;
+          background: linear-gradient(180deg, #ffffff 0%, #f8fafc 100%);
+          box-shadow: 0 6px 18px rgba(15, 23, 42, 0.06);
+          cursor: pointer;
+          transition: transform 0.2s ease, box-shadow 0.2s ease, border-color 0.2s ease;
+        }
+
+        .record-card:hover {
+          transform: translateY(-2px);
+          box-shadow: 0 14px 24px rgba(15, 23, 42, 0.12);
+          border-color: #cbd5e1;
+        }
+
+        .record-card-top {
+          display: flex;
+          align-items: center;
+          justify-content: space-between;
+          margin-bottom: 1rem;
+        }
+
+        .record-icon {
+          width: 3rem;
+          height: 3rem;
+          border-radius: 0.9rem;
+          display: flex;
+          align-items: center;
+          justify-content: center;
+        }
+
+        .record-title {
+          font-size: 1.1rem;
+          font-weight: 800;
+          color: #111827;
+          margin-bottom: 0.35rem;
+        }
+
+        .record-description {
+          color: #6b7280;
+          font-size: 0.95rem;
+          line-height: 1.45;
         }
       `}</style>
     </div>

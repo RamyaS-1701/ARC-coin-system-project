@@ -25,6 +25,7 @@ export default function CanteenScanner({ open, onClose }) {
   // API base: prefer explicit env var. In dev force localhost:5000 to avoid
   // accidental routing to the Vite server port.
   const API_BASE = import.meta.env.VITE_API_BASE_URL || (import.meta.env.DEV ? 'http://localhost:5000' : `${window.location.protocol}//${window.location.hostname}:5000`);
+  const CANTEEN_ID = import.meta.env.VITE_CANTEEN_ID || 'can001';
   const [apiStatus, setApiStatus] = useState({ base: API_BASE, last: null });
   // Log for quick verification in browser console
   if (import.meta.env.DEV) {
@@ -256,11 +257,16 @@ export default function CanteenScanner({ open, onClose }) {
         const data = await res.json();
         setApiStatus({ base: API_BASE, last: res.status });
         // Hold fetched data; show success highlight first then display details, include imageUrl
+        const coinsVal = typeof data.coins === 'number' ? data.coins : Number(data.coins || 0);
+        const wallet_balance = typeof data.wallet_balance === 'number' ? data.wallet_balance : Number(data.wallet_balance || 0);
+        const totalCoins = (typeof data.totalCoins === 'number') ? data.totalCoins : (coinsVal + wallet_balance);
         setFetchedData({
           id: studentId,
           name: data.name || "(no name)",
           department: data.department || "(no dept)",
-          coins: data.coins || 0,
+          coins: coinsVal,
+          wallet_balance,
+          totalCoins,
           imageUrl: data.imageUrl || ''
         });
 
@@ -276,7 +282,7 @@ export default function CanteenScanner({ open, onClose }) {
 
         // after brief highlight show details and keep scanner closed
         setTimeout(() => {
-          setStudent(fetchedData || { id: studentId, name: data.name || "(no name)", department: data.department || "(no dept)", coins: data.coins || 0, imageUrl: data.imageUrl || '' });
+          setStudent(fetchedData || { id: studentId, name: data.name || "(no name)", department: data.department || "(no dept)", coins: (data.coins || 0), wallet_balance: (data.wallet_balance || 0), totalCoins: ((data.totalCoins) || ((data.coins||0) + (data.wallet_balance||0))), imageUrl: data.imageUrl || '' });
           setScanSuccess(false);
           setFetchedData(null);
           setIsProcessing(false);
@@ -378,7 +384,7 @@ export default function CanteenScanner({ open, onClose }) {
               <div><span className="font-semibold">ID:</span> {student.id}</div>
               <div><span className="font-semibold">Name:</span> {student.name}</div>
               <div><span className="font-semibold">Department:</span> {student.department}</div>
-              <div><span className="font-semibold">Balance:</span> {typeof student.coins === 'number' ? student.coins : (student.coins || 0)} educoins</div>
+              <div><span className="font-semibold">Balance:</span> {typeof student.totalCoins === 'number' ? student.totalCoins : ((student.coins || 0) + (student.wallet_balance || 0))} educoins</div>
             </div>
 
             <div style={{ marginTop: 12 }}>
@@ -395,7 +401,16 @@ export default function CanteenScanner({ open, onClose }) {
                       setIsProcessing(true);
                       setMessage('Processing payment...');
                       const url = `${API_BASE}/api/studentdetails/${encodeURIComponent(student.id)}/deduct`;
-                      const res = await fetch(url, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ amount: paymentAmount, canteenId: undefined }) });
+                      const res = await fetch(url, {
+                        method: 'POST',
+                        headers: { 'Content-Type': 'application/json' },
+                        body: JSON.stringify({
+                          totalAmount: paymentAmount,
+                          discountAmount: paymentAmount,
+                          items: [{ itemName: 'Canteen payment', quantity: 1, price: Number(paymentAmount) }],
+                          canteenId: CANTEEN_ID
+                        })
+                      });
                       if (!res.ok) {
                         const js = await res.json().catch(()=>({ message: 'Payment failed' }));
                         setMessage(js.message || 'Payment failed');
@@ -403,9 +418,25 @@ export default function CanteenScanner({ open, onClose }) {
                         return;
                       }
                       const js = await res.json();
-                      setMessage(`✅ Educoins deducted. New balance: ${js.coins}`);
-                      // update local student coins when available
-                      if (js && typeof js.coins === 'number') setStudent(prev => prev ? { ...prev, coins: js.coins } : prev);
+                      const newTotal = (typeof js.totalCoins === 'number') ? js.totalCoins : ((typeof js.coins === 'number' ? js.coins : 0) + (typeof js.wallet_balance === 'number' ? js.wallet_balance : 0));
+                      setMessage(`✅ Educoins deducted. New balance: ${newTotal}`);
+                      // update local student balances when available
+                      setStudent(prev => {
+                        if (!prev) return prev;
+                        return {
+                          ...prev,
+                          coins: (typeof js.coins === 'number') ? js.coins : prev.coins,
+                          wallet_balance: (typeof js.wallet_balance === 'number') ? js.wallet_balance : prev.wallet_balance,
+                          totalCoins: newTotal
+                        };
+                      });
+                      try { localStorage.setItem('educoin:canteenTransactionUpdated', Date.now().toString()); } catch (e) { }
+                      try { window.dispatchEvent(new Event('educoinCanteenTransactionUpdated')); } catch (e) { }
+                      try {
+                        const updatedStudentPayload = { coins: js.coins, roll: student.id };
+                        if (student?._id) updatedStudentPayload._id = student._id;
+                        window.dispatchEvent(new CustomEvent('studentUpdated', { detail: { student: updatedStudentPayload } }));
+                      } catch (e) { }
                       // auto-close after short delay
                       setTimeout(() => { setStudent(null); setMessage(''); closeScanner(); setIsProcessing(false); setPaymentAmount(0); setWeeklyLimitExceeded(false); }, 1500);
                     } catch (e) {

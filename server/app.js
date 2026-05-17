@@ -3,132 +3,145 @@ import cors from "cors";
 import bodyParser from "body-parser";
 import connectDB from "./config/db.js";
 import mongoose from 'mongoose';
+import supportsTransactions from './lib/txnSupport.js';
 import adminRoutes from "./routes/admin.js";
+import admissionRoutes from "./routes/admission.js";
 import eventsRouter from './routes/events.js';
 import educoinRouter from './routes/educoinRequests.js';
 import blockchainRouter from './routes/blockchain.js';
 import redeemEducoinRouter from './routes/redeemEducoin.js';
 import canteenTransactionsRouter from './routes/canteenTransactions.js';
+import parentRouter from './routes/parent.js';
 import path from 'path';
 import fs from 'fs';
 import { randomBytes } from 'crypto';
 import coinEmitter from './lib/coinEmitter.js';
 import Student from './models/Student.js';
+import Block from './models/Block.js';
+import Transaction from './models/Transaction.js';
 import Book from './models/Book.js';
 import IssuedBook from './models/IssuedBook.js';
-import Transaction from './models/Transaction.js';
-import Block from './models/Block.js';
-import blockchain from './lib/blockchain.js';
+import { cleanupOrphanServiceTransactions, filterTransactionsForExistingStudents } from './lib/transactionCleanup.js';
+// Ensure calls to mongoose.startSession() are safe on standalone MongoDB.
+// If the DB does not support transactions, replace startSession with a noop session
+// that provides a `withTransaction` helper which simply runs the callback.
+{
+  const origStart = mongoose.startSession.bind(mongoose);
+  mongoose.startSession = async function safeStartSession() {
+    try {
+      const ok = await supportsTransactions();
+      if (ok) return origStart();
+    } catch (e) {
+      // treat as not supported
+    }
+    return {
+      withTransaction: async (cb) => { return await cb(); },
+      startTransaction: () => {},
+      abortTransaction: async () => {},
+      commitTransaction: async () => {},
+      endSession: () => {}
+    };
+  };
+}
 
 const app = express();
-const PORT = 5000;
+const PORT = process.env.PORT || 5000;
 
 app.use(cors());
 app.use(bodyParser.json());
-
-// ensure uploads directory exists and serve it as static
+app.use(express.urlencoded({ extended: true }));
 const uploadsDir = path.join(process.cwd(), 'server', 'uploads');
-try{ fs.mkdirSync(uploadsDir, { recursive: true }); }catch(e){ /* ignore */ }
+try { fs.mkdirSync(uploadsDir, { recursive: true }); } catch (e) { /* ignore */ }
 app.use('/uploads', express.static(uploadsDir));
-
-// Proxy endpoint to fetch html5-qrcode from the CDN server-side and serve it locally.
-// This helps bypass browser tracking-prevention blocks which can prevent direct CDN loads.
-app.get('/proxy/html5-qrcode', async (req, res) => {
-  try {
-    // Prefer local copies for reliability/offline dev. Check several common locations.
-    const candidates = [
-      path.join(process.cwd(), 'public', 'library', 'libs', 'html5-qrcode.min.js'),
-      path.join(process.cwd(), 'public', 'libs', 'html5-qrcode.min.js'),
-      path.join(process.cwd(), 'node_modules', 'html5-qrcode', 'html5-qrcode.min.js'),
-      path.join(process.cwd(), 'node_modules', 'html5-qrcode', 'minified', 'html5-qrcode.min.js')
-    ];
-    for (const p of candidates) {
-      try { if (fs.existsSync(p)) { return res.sendFile(p); } } catch (_) { /* ignore */ }
-    }
-
-    // Otherwise stream from CDN as a final fallback.
-    const https = await import('https');
-    const url = 'https://unpkg.com/html5-qrcode@2.3.7/minified/html5-qrcode.min.js';
-    https.get(url, (cdnRes) => {
-      if (cdnRes.statusCode !== 200) {
-        res.status(502).send('Failed to fetch remote library');
-        return;
-      }
-      res.setHeader('Content-Type', 'application/javascript; charset=utf-8');
-      res.setHeader('Cache-Control', 'public, max-age=86400');
-      cdnRes.pipe(res);
-    }).on('error', (err) => {
-      console.error('Error proxying html5-qrcode:', err);
-      res.status(500).send('Proxy error');
-    });
-  } catch (err) {
-    console.error('Proxy setup error for html5-qrcode', err);
-    res.status(500).send('Server error');
-  }
-});
-
-app.use("/api/admin", adminRoutes);
+app.use('/api/admin', adminRoutes);
+app.use('/api/admin', admissionRoutes);
 app.use('/api/events', eventsRouter);
-
-// Log ALL educoinRequests calls
-app.use('/api/educoinRequests', (req, res, next) => {
-  console.log(`\n🎯 EDUCOIN REQUEST: ${req.method} ${req.url}`);
-  console.log('  Body:', JSON.stringify(req.body));
-  console.log('  Headers:', { teacherId: req.headers['x-teacher-id'], admin: req.headers['x-admin'] });
-  next();
-});
-
 app.use('/api/educoinRequests', educoinRouter);
 app.use('/api/blockchain', blockchainRouter);
 app.use('/api/redeem-educoin', redeemEducoinRouter);
 app.use('/api/canteen-transactions', canteenTransactionsRouter);
+app.use('/api/parent', parentRouter);
 
-// DEBUG: Check weekly scan limit for a student
-app.get('/api/debug/scans/:studentId/:service', async (req, res) => {
+async function checkParentSpendingLimit({ studentId, studentRoll, category, amount }) {
   try {
-    const { studentId, service } = req.params;
-    
-    // Calculate current week (Monday-Saturday)
-    const now = new Date();
-    const day = now.getDay();
-    let daysToMonday;
-    if (day === 0) daysToMonday = -6;
-    else if (day === 1) daysToMonday = 0;
-    else daysToMonday = 1 - day;
-    
-    const startOfWeek = new Date(now);
-    startOfWeek.setHours(0, 0, 0, 0);
-    startOfWeek.setDate(now.getDate() + daysToMonday);
-    
-    const endOfWeek = new Date(startOfWeek);
-    endOfWeek.setDate(startOfWeek.getDate() + 5);
-    endOfWeek.setHours(23, 59, 59, 999);
-    
-    // Get all scans for this student in this week
-    const EducoinRedemption = (await import('./models/EducoinRedemption.js')).default;
-    const scans = await EducoinRedemption.find({
-      studentId,
-      service,
-      redeemedAt: { $gte: startOfWeek, $lte: endOfWeek }
-    }).sort({ redeemedAt: -1 }).lean();
-    
-    return res.json({
-      success: true,
-      studentId,
-      service,
-      week: {
-        start: startOfWeek.toISOString(),
-        end: endOfWeek.toISOString()
-      },
-      scanCount: scans.length,
-      scans: scans.map(s => ({ id: s._id, service: s.service, redeemedAt: s.redeemedAt })),
-      message: `${scans.length}/2 scans this week`
+    const amt = Number(amount || 0);
+    if (!category || !amt || amt <= 0) return { allowed: true };
+
+    const studentKey = String(studentId || '').trim();
+    const rollKey = String(studentRoll || '').trim();
+    if (!studentKey && !rollKey) return { allowed: true };
+
+    const limitColl = mongoose.connection.collection('parent_spending_limits');
+    const limitDoc = await limitColl.findOne({
+      $or: [
+        ...(studentKey ? [{ studentId: studentKey }] : []),
+        ...(rollKey ? [{ studentId: rollKey }] : [])
+      ]
     });
+
+    if (!limitDoc || limitDoc.enabled === false) return { allowed: true };
+
+    const normalizedCategory = category === 'stationery' ? 'stationary' : category;
+    const txCategoryMatch =
+      normalizedCategory === 'stationary'
+        ? { $in: ['stationary', 'stationery'] }
+        : normalizedCategory;
+
+    const dayStart = new Date();
+    dayStart.setHours(0, 0, 0, 0);
+
+    const dayEnd = new Date();
+    dayEnd.setHours(23, 59, 59, 999);
+
+    const identityMatch = {
+      $or: [
+        ...(studentKey && mongoose.Types.ObjectId.isValid(studentKey) ? [{ studentId: new mongoose.Types.ObjectId(studentKey) }] : []),
+        ...(studentKey ? [{ studentRoll: studentKey }] : []),
+        ...(rollKey ? [{ studentRoll: rollKey }] : [])
+      ]
+    };
+
+    const dailyTxs = await Transaction.find({
+      ...identityMatch,
+      status: 'completed',
+      timestamp: { $gte: dayStart, $lte: dayEnd }
+    }).select({ amount: 1, debitAmount: 1 }).lean();
+
+    const dailySpent = (dailyTxs || []).reduce((sum, tx) => sum + Number(tx.debitAmount || tx.amount || 0), 0);
+    const dailyLimit = Number(limitDoc.dailyLimit || 0);
+
+    if (dailyLimit > 0 && dailySpent + amt > dailyLimit) {
+      return {
+        allowed: false,
+        code: 'DAILY_LIMIT_EXCEEDED',
+        message: `Daily limit exceeded. Allowed ₹${dailyLimit.toFixed(2)}, attempted ₹${(dailySpent + amt).toFixed(2)}.`
+      };
+    }
+
+    const categoryTxs = await Transaction.find({
+      ...identityMatch,
+      status: 'completed',
+      createdBy: txCategoryMatch,
+      timestamp: { $gte: dayStart, $lte: dayEnd }
+    }).select({ amount: 1, debitAmount: 1 }).lean();
+
+    const categorySpent = (categoryTxs || []).reduce((sum, tx) => sum + Number(tx.debitAmount || tx.amount || 0), 0);
+    const categoryLimit = Number(limitDoc.categoryLimits?.[normalizedCategory] || 0);
+
+    if (categoryLimit > 0 && categorySpent + amt > categoryLimit) {
+      return {
+        allowed: false,
+        code: 'CATEGORY_LIMIT_EXCEEDED',
+        message: `${normalizedCategory} limit exceeded. Allowed ₹${categoryLimit.toFixed(2)}, attempted ₹${(categorySpent + amt).toFixed(2)}.`
+      };
+    }
+
+    return { allowed: true };
   } catch (err) {
-    console.error('[debug/scans] Error:', err);
-    return res.status(500).json({ success: false, message: err.message });
+    console.warn('Parent spending limit check skipped due to error:', err && err.message ? err.message : err);
+    return { allowed: true };
   }
-});
+}
 
 // Canteen staff login: checks the `canteen` collection in the DB for a matching id/password
 app.post('/api/canteen/login', async (req, res) => {
@@ -158,6 +171,11 @@ app.post('/api/canteen/login', async (req, res) => {
 // Get canteen wallet balance and transactions (ONLY credit view of unified transactions)
 app.get('/api/canteen/wallet/:id', async (req, res) => {
   try {
+    const cleanup = await cleanupOrphanServiceTransactions();
+    if (cleanup?.deletedCount) {
+      console.log(`[cleanup] Deleted ${cleanup.deletedCount} orphan service transaction(s) before canteen wallet read`);
+    }
+
     const { id } = req.params;
     const coll = mongoose.connection.collection('canteen');
     const canteen = await coll.findOne({ $or: [{ id }, { id: { $regex: `^${id}$`, $options: 'i' } }] });
@@ -165,9 +183,11 @@ app.get('/api/canteen/wallet/:id', async (req, res) => {
     const balance = canteen?.amount_credited || 0;
     
     // Fetch all canteen transactions (each represents a student purchase = canteen credit)
-    const transactions = await Transaction.find({ 
+    const transactionsRaw = await Transaction.find({ 
       createdBy: 'canteen'
     }).sort({ timestamp: -1 }).limit(200).lean();
+
+    const transactions = await filterTransactionsForExistingStudents(transactionsRaw);
     
     // Format as credit view (what canteen received). Drop any rows without a student roll
     const creditView = transactions
@@ -175,6 +195,7 @@ app.get('/api/canteen/wallet/:id', async (req, res) => {
       .map(tx => ({
         txID: tx.txID,
         studentRoll: tx.studentRoll,
+        studentName: tx.studentName || '',
         items: tx.items,
         creditAmount: tx.creditAmount,  // What canteen received
         timestamp: tx.timestamp,
@@ -184,6 +205,11 @@ app.get('/api/canteen/wallet/:id', async (req, res) => {
         description: `Received ${tx.creditAmount} ED from ${tx.studentRoll}`
       }));
     
+    // Temporary debug log: output brief canteen wallet payload for troubleshooting
+    try {
+      console.log('CANTEEN_WALLET_RESPONSE', { id: id, balance: balance, transactionsCount: (creditView || []).length });
+    } catch (e) { /* ignore logging errors */ }
+
     return res.json({ 
       success: true, 
       balance, 
@@ -199,12 +225,19 @@ app.get('/api/canteen/wallet/:id', async (req, res) => {
 // Get blockchain ledger - ALL unified transactions with full debit/credit info
 app.get('/api/blockchain/ledger', async (req, res) => {
   try {
+    const cleanup = await cleanupOrphanServiceTransactions();
+    if (cleanup?.deletedCount) {
+      console.log(`[cleanup] Deleted ${cleanup.deletedCount} orphan service transaction(s) before blockchain ledger read`);
+    }
+
     const limit = Math.min(500, Math.max(1, parseInt(req.query.limit || '100')));
     
     // Fetch ALL unified transaction records (each contains both debit and credit info)
-    const transactions = await Transaction.find({ 
+    const transactionsRaw = await Transaction.find({ 
       createdBy: 'canteen'
     }).sort({ timestamp: -1 }).limit(limit).lean();
+
+    const transactions = await filterTransactionsForExistingStudents(transactionsRaw);
     
     // Format for blockchain ledger display (shows complete transaction info)
     const ledger = transactions.map(tx => ({
@@ -280,7 +313,7 @@ app.get('/api/library/books', async (req, res) => {
 // Issue a book to a student: atomically decrement book count (if available) and create an issuedBooks record
 app.post('/api/library/issue', async (req, res) => {
   try {
-    const { studentId, studentName, department, semester, section, bookId, issueDate, returnDate, issuedBy } = req.body || {};
+    const { studentId, studentName, department, semester, section, bookId, bookTitle, issueDate, returnDate, issuedBy } = req.body || {};
     if (!studentId || !bookId || !issueDate) return res.status(400).json({ success: false, message: 'Missing required fields' });
 
     // find book by _id or id
@@ -333,7 +366,7 @@ app.post('/api/library/issue', async (req, res) => {
       semester: String(semester || ''),
       section: String(section || ''),
       bookId: String(updatedBook._id || updatedBook.id),
-      bookTitle: String(updatedBook.title || ''),
+      bookTitle: String(updatedBook.title || bookTitle || updatedBook.name || ''),
       issueDate: new Date(issueDate),
       returnDate: returnDate ? new Date(returnDate) : undefined,
       issuedBy: String(issuedBy || ''),
@@ -425,33 +458,278 @@ app.put('/api/library/issued/:id', async (req, res) => {
   }
 });
 
-// Batch-update edcoins for overdue issued records: set edcoins = daysOverdue (today - returnDate) for returnDate < today
+const MS_PER_DAY = 1000 * 60 * 60 * 24;
+
+function normalizeStartOfDay(date) {
+  const d = new Date(date || Date.now());
+  d.setHours(0, 0, 0, 0);
+  d.setMinutes(0, 0, 0, 0);
+  d.setSeconds(0, 0, 0, 0);
+  d.setMilliseconds(0);
+  return d;
+}
+
+function computeDaysOverdue(returnDate, referenceDate = new Date()) {
+  if (!returnDate) return 0;
+  const due = normalizeStartOfDay(returnDate);
+  const today = normalizeStartOfDay(referenceDate);
+  const diff = Math.floor((today - due) / MS_PER_DAY);
+  return diff > 0 ? diff : 0;
+}
+
+function libraryStudentFilter(identifier) {
+  const needle = String(identifier || '').trim();
+  const filters = [];
+  if (!needle) return filters;
+  if (mongoose.Types.ObjectId.isValid(needle)) filters.push({ _id: needle });
+  filters.push({ roll: needle });
+  filters.push({ roll: { $regex: `^${needle}$`, $options: 'i' } });
+  return filters;
+}
+
+async function findLibraryStudent(identifier) {
+  const filters = libraryStudentFilter(identifier);
+  if (filters.length === 0) return null;
+  return await Student.findOne({ $or: filters }).lean();
+}
+
+async function processOverduePenaltyForIssued(issued, { session = null } = {}) {
+  if (!issued || issued.returned || !issued.returnDate) return null;
+  const todayStart = normalizeStartOfDay(new Date());
+  const overdueDays = computeDaysOverdue(issued.returnDate, todayStart);
+  if (overdueDays <= 0) return null;
+
+  const currentPenalty = Number(issued.edcoins || 0);
+  const targetPenalty = overdueDays;
+  const delta = Math.max(0, targetPenalty - currentPenalty);
+  if (delta <= 0) {
+    return {
+      issuedId: String(issued._id),
+      overdueDays,
+      currentPenalty,
+      delta: 0,
+      updated: false
+    };
+  }
+
+  const student = await findLibraryStudent(issued.studentRoll || issued.studentId || issued.studentId || issued.studentRoll);
+  if (!student) {
+    return {
+      issuedId: String(issued._id),
+      overdueDays,
+      currentPenalty,
+      delta,
+      updated: false,
+      error: 'Student not found'
+    };
+  }
+
+  const coins = Number(student.coins || 0);
+  const walletBalance = Number(student.wallet_balance || 0);
+  const available = coins + walletBalance;
+  if (available <= 0) {
+    return {
+      issuedId: String(issued._id),
+      overdueDays,
+      currentPenalty,
+      delta,
+      deducted: 0,
+      updated: false,
+      insufficientBalance: true
+    };
+  }
+
+  // If session not provided, create a new one for this transaction
+  const useSession = session || await mongoose.startSession();
+  const shouldCommitSession = !session;
+
+  try {
+    if (shouldCommitSession) {
+      await useSession.withTransaction(async () => {
+        await performDeduction();
+      });
+    } else {
+      await performDeduction();
+    }
+  } finally {
+    if (shouldCommitSession) {
+      await useSession.endSession();
+    }
+  }
+
+  async function performDeduction() {
+    const deductAmount = Math.min(delta, available);
+    const inc = {};
+    if (coins >= deductAmount) {
+      inc.coins = -deductAmount;
+    } else {
+      inc.coins = -coins;
+      inc.wallet_balance = -(deductAmount - coins);
+    }
+
+    const updatedStudent = await Student.findOneAndUpdate(
+      { _id: student._id },
+      { $inc: inc },
+      { new: true, session: useSession }
+    );
+
+    if (!updatedStudent) {
+      return {
+        issuedId: String(issued._id),
+        overdueDays,
+        currentPenalty,
+        delta,
+        deducted: 0,
+        updated: false,
+        error: 'Failed to update student wallet'
+      };
+    }
+
+    // Add to library wallet
+    await mongoose.connection.collection('library').updateOne(
+      { $or: [{ id: 'library' }, { id: { $regex: `^library$`, $options: 'i' } }] },
+      { $inc: { amount_credited: deductAmount }, $setOnInsert: { id: 'library', name: 'Library' } },
+      { upsert: true, session: useSession }
+    );
+
+    // Update issued book penalty
+    const updatedIssued = await IssuedBook.findOneAndUpdate(
+      { _id: issued._id },
+      { $set: { edcoins: currentPenalty + deductAmount } },
+      { new: true, session: useSession }
+    );
+
+    // Record transaction
+    const txId = randomBytes(8).toString('hex').toUpperCase();
+    const timestamp = new Date();
+    const studentRoll = String(student.roll || issued.studentRoll || issued.studentId || '').trim();
+    const totalBalanceAfter = (Number(updatedStudent.coins || 0) + Number(updatedStudent.wallet_balance || 0));
+    const previousBalance = (Number(student.coins || 0) + Number(student.wallet_balance || 0));
+
+    const txDocs = await Transaction.create([{
+      txID: txId,
+      studentId: updatedStudent._id,
+      studentRoll: studentRoll || String(updatedStudent._id),
+      items: [{ itemName: issued.bookTitle || issued.bookId || 'Book', quantity: 1, price: deductAmount }],
+      amount: deductAmount,
+      debitAmount: deductAmount,
+      creditAmount: deductAmount,
+      studentBalanceAfter: totalBalanceAfter,
+      description: `Automatic overdue fine - ${issued.bookTitle || issued.bookId || 'Book'}`,
+      timestamp,
+      status: 'completed',
+      createdBy: 'library',
+      meta: {
+        actionType: 'overdue-fine',
+        bookId: issued.bookId,
+        bookName: issued.bookTitle || issued.bookId || 'Book',
+        dueDate: issued.returnDate,
+        overdueDays,
+        deducted: deductAmount,
+        previousBalance,
+        remainingBalance: totalBalanceAfter,
+        studentName: issued.studentName || updatedStudent.name || '',
+        direction: 'student->library'
+      }
+    }], { session: useSession });
+
+    const tx = Array.isArray(txDocs) ? txDocs[0] : txDocs;
+
+    // Record blockchain entries (fire and forget)
+    try {
+      await blockchain.addBlock({
+        studentId: studentRoll || String(updatedStudent._id),
+        type: 'library-penalty-student',
+        amount: deductAmount,
+        payload: {
+          txID: txId,
+          studentRoll,
+          studentId: String(updatedStudent._id),
+          bookName: issued.bookTitle || issued.bookId || 'Book',
+          dueDate: issued.returnDate,
+          overdueDays,
+          deducted: deductAmount,
+          reason: 'Automatic overdue deduction',
+          actionType: 'overdue-fine',
+          timestamp
+        }
+      });
+    } catch (e) {
+      console.warn('Blockchain addBlock failed (library overdue student):', e && e.message ? e.message : e);
+    }
+
+    try {
+      await blockchain.addBlock({
+        studentId: studentRoll || String(updatedStudent._id),
+        type: 'library-penalty-library',
+        amount: deductAmount,
+        payload: {
+          txID: txId,
+          studentRoll,
+          studentId: String(updatedStudent._id),
+          bookName: issued.bookTitle || issued.bookId || 'Book',
+          dueDate: issued.returnDate,
+          overdueDays,
+          deducted: deductAmount,
+          reason: 'Automatic overdue deduction received',
+          actionType: 'overdue-fine',
+          timestamp
+        }
+      });
+    } catch (e) {
+      console.warn('Blockchain addBlock failed (library overdue library):', e && e.message ? e.message : e);
+    }
+
+    return {
+      issuedId: String(issued._id),
+      overdueDays,
+      deducted: deductAmount,
+      updated: true,
+      currentPenalty: currentPenalty + deductAmount,
+      remainingBalance: totalBalanceAfter,
+      student: updatedStudent,
+      issued: updatedIssued,
+      transaction: tx
+    };
+  }
+
+  return await performDeduction();
+}
+
+async function processOverdueLibraryPenalties() {
+  const todayStart = normalizeStartOfDay(new Date());
+  const overdueRecords = await IssuedBook.find({ returned: false, returnDate: { $lt: todayStart } }).lean();
+  if (!overdueRecords || overdueRecords.length === 0) {
+    return { success: true, processed: 0, deductions: 0, overdueRecords: 0 };
+  }
+
+  let processed = 0;
+  let deductions = 0;
+  const details = [];
+
+  for (const issued of overdueRecords) {
+    try {
+      const result = await processOverduePenaltyForIssued(issued);
+      if (result && result.updated) {
+        processed += 1;
+        deductions += Number(result.deducted || 0);
+        details.push(result);
+      }
+    } catch (err) {
+      console.error('Error processing overdue penalty for issued record', issued._id, err);
+    }
+  }
+
+  return { success: true, processed, deductions, overdueRecords: overdueRecords.length, details };
+}
+
+// Batch-update edcoins for overdue issued records and apply automatic penalty deduction for each overdue day
 app.post('/api/library/update-edcoins', async (req, res) => {
   try {
-    const todayStart = new Date();
-    todayStart.setHours(0,0,0,0);
-
-    // find issued records that are not returned and whose returnDate is before today
-    const docs = await IssuedBook.find({ returned: false, returnDate: { $lt: todayStart } }).lean();
-    if(!docs || docs.length === 0) return res.json({ success: true, updated: 0, message: 'No overdue records' });
-
-    const bulkOps = docs.map(d => {
-      const rd = new Date(d.returnDate);
-      const days = Math.floor((todayStart - new Date(rd.getFullYear(), rd.getMonth(), rd.getDate())) / (1000*60*60*24));
-      return {
-        updateOne: {
-          filter: { _id: d._id },
-          update: { $set: { edcoins: days } }
-        }
-      };
-    });
-
-    const result = await IssuedBook.bulkWrite(bulkOps);
-    // result may contain modifiedCount depending on driver
-    const modified = result.modifiedCount || result.nModified || 0;
-    return res.json({ success: true, updated: modified, matched: result.matchedCount || result.nMatched || docs.length });
+    const result = await processOverdueLibraryPenalties();
+    return res.json({ success: true, ...result });
   } catch (err) {
-    console.error('Error updating edcoins in bulk:', err);
+    console.error('Error processing overdue library penalties:', err);
     return res.status(500).json({ success: false, message: 'Server error' });
   }
 });
@@ -547,6 +825,17 @@ app.post('/api/library/penalty-payment', async (req, res) => {
     if (!studentId || !penaltyAmount || penaltyAmount <= 0) {
       console.log('❌ Invalid request - missing studentId or amount');
       return res.status(400).json({ success: false, message: 'studentId and positive amount required' });
+    }
+
+    const libraryGuard = await checkParentSpendingLimit({
+      studentId,
+      studentRoll: studentId,
+      category: 'library',
+      amount: penaltyAmount
+    });
+
+    if (!libraryGuard.allowed) {
+      return res.status(403).json({ success: false, message: libraryGuard.message, code: libraryGuard.code, blocked: true });
     }
 
     // Resolve student by _id or roll
@@ -759,13 +1048,50 @@ app.get('/api/library/history', async (req, res) => {
   try {
     const limit = Math.min(500, Math.max(10, parseInt(req.query.limit || '200')));
 
-    // Query library penalty blocks (library-side credit records)
+    const txFilter = {
+      createdBy: 'library',
+      $or: [
+        { 'meta.actionType': 'late-return-penalty' },
+        { 'meta.direction': 'student->library' }
+      ]
+    };
+
+    const txs = await Transaction.find(txFilter)
+      .sort({ timestamp: -1, createdAt: -1 })
+      .limit(limit)
+      .lean();
+
+    const entries = (txs || []).map((tx) => {
+      const meta = tx.meta || {};
+      return {
+        txId: tx.txID,
+        studentRoll: tx.studentRoll || (meta.studentRoll || '—'),
+        studentName: meta.studentName || '',
+        bookName: (Array.isArray(tx.items) && tx.items[0]?.itemName) || meta.bookName || 'Book',
+        amount: Number(tx.amount || 0),
+        overdueDays: Number(meta.overdueDays || 0),
+        previousBalance: Number(meta.previousBalance || 0),
+        remainingBalance: Number(meta.remainingBalance || tx.studentBalanceAfter || 0),
+        newBalance: Number(meta.remainingBalance || 0),
+        libraryWalletCredit: Number(meta.libraryWalletCredit || tx.creditAmount || 0),
+        paymentStatus: meta.paymentStatus || tx.status || 'completed',
+        fineReason: meta.fineReason || '',
+        timestamp: tx.timestamp || tx.createdAt,
+        status: `Book Returned Successfully – ${Number(tx.amount || 0)} EduCoins Deducted`
+      };
+    });
+
+    if (entries.length > 0) {
+      return res.json({ success: true, entries, count: entries.length });
+    }
+
+    // Fallback to blockchain history if no transactions are found
     const blocks = await Block.find({ type: 'library-penalty-library' })
       .sort({ timestamp: -1, createdAt: -1 })
       .limit(limit)
       .lean();
 
-    const entries = (blocks || []).map((b) => {
+    const blockEntries = (blocks || []).map((b) => {
       const payload = b.payload || {};
       return {
         txId: b.transactionId,
@@ -779,9 +1105,51 @@ app.get('/api/library/history', async (req, res) => {
       };
     });
 
-    return res.json({ success: true, entries, count: entries.length });
+    return res.json({ success: true, entries: blockEntries, count: blockEntries.length });
   } catch (err) {
     console.error('Error fetching library history:', err);
+    return res.status(500).json({ success: false, message: 'Server error' });
+  }
+});
+
+// Get library overdue summary for active overdue issued records
+app.get('/api/library/overdue-summary', async (req, res) => {
+  try {
+    const todayStart = normalizeStartOfDay(new Date());
+    const issued = await IssuedBook.find({ returned: false, returnDate: { $lt: todayStart } }).lean();
+    const entries = await Promise.all((issued || []).map(async (item) => {
+      const overdueDays = computeDaysOverdue(item.returnDate, todayStart);
+      const student = await findLibraryStudent(item.studentRoll || item.studentId);
+      const remainingBalance = student ? (Number(student.coins || 0) + Number(student.wallet_balance || 0)) : null;
+      return {
+        issuedId: String(item._id),
+        studentId: item.studentId,
+        studentRoll: item.studentRoll,
+        studentName: item.studentName || '',
+        bookName: item.bookTitle || item.bookId || 'Book',
+        dueDate: item.returnDate,
+        overdueDays,
+        currentPenalty: Number(item.edcoins || 0),
+        pendingFine: Math.max(0, overdueDays - Number(item.edcoins || 0)),
+        remainingBalance
+      };
+    }));
+
+    const totalOverdueDays = entries.reduce((sum, item) => sum + Number(item.overdueDays || 0), 0);
+    const totalEduCoinsDeducted = entries.reduce((sum, item) => sum + Number(item.currentPenalty || 0), 0);
+    const totalPendingFine = entries.reduce((sum, item) => sum + Number(item.pendingFine || 0), 0);
+
+    return res.json({
+      success: true,
+      count: entries.length,
+      totalOverdueDays,
+      finePerDay: 1,
+      totalEduCoinsDeducted,
+      totalPendingFine,
+      entries
+    });
+  } catch (err) {
+    console.error('Error fetching overdue summary:', err);
     return res.status(500).json({ success: false, message: 'Server error' });
   }
 });
@@ -812,6 +1180,19 @@ app.post('/api/library/ledger', async (req, res) => {
     const { studentId, librarianId, actionType, amount, description } = req.body || {};
     const amt = Number(amount || 0);
     if (!studentId || !amt) return res.status(400).json({ success: false, message: 'studentId and non-zero amount required' });
+
+    if (amt > 0) {
+      const libraryLedgerGuard = await checkParentSpendingLimit({
+        studentId,
+        studentRoll: studentId,
+        category: 'library',
+        amount: Math.abs(amt)
+      });
+
+      if (!libraryLedgerGuard.allowed) {
+        return res.status(403).json({ success: false, message: libraryLedgerGuard.message, code: libraryLedgerGuard.code, blocked: true });
+      }
+    }
 
     // Resolve student by _id or roll
     const orConditions = [];
@@ -931,12 +1312,52 @@ app.get('/api/library/ledger/student', async (req, res) => {
     }
 
     // CRITICAL: Prioritize roll over studentId because blocks are created with roll as studentId
-    const needle = String(roll || studentId || '').trim();
+      const needle = String(roll || studentId || '').trim();
     const limit = Math.min(300, Math.max(10, parseInt(req.query.limit || '120')));
     console.log(`  Normalized needle: "${needle}"`);
     console.log(`  Limit: ${limit}`);
 
-    // Log the filter being used
+    const txFilter = {
+      createdBy: 'library',
+      $or: [
+        { 'meta.actionType': 'late-return-penalty' },
+        { 'meta.direction': 'student->library' }
+      ]
+    };
+    if (mongoose.Types.ObjectId.isValid(needle)) {
+      txFilter.$or.push({ studentId: mongoose.Types.ObjectId(needle) });
+    }
+    txFilter.$or.push({ studentRoll: needle });
+
+    const txs = await Transaction.find(txFilter)
+      .sort({ timestamp: -1, createdAt: -1 })
+      .limit(limit)
+      .lean();
+
+    if (txs && txs.length > 0) {
+      const entries = txs.map((tx) => {
+        const meta = tx.meta || {};
+        return {
+          txId: tx.txID,
+          hash: tx._id,
+          action: 'Penalty',
+          bookName: (Array.isArray(tx.items) && tx.items[0]?.itemName) || meta.bookName || 'Book',
+          eduCoins: Number(tx.amount || 0),
+          overdueDays: Number(meta.overdueDays || 0),
+          dueDate: meta.dueDate || null,
+          returnDate: meta.returnDate || null,
+          remainingBalance: Number(meta.remainingBalance || tx.studentBalanceAfter || 0),
+          timestamp: tx.timestamp || tx.createdAt,
+          status: meta.paymentStatus ? `Book Returned Successfully – ${Number(tx.amount || 0)} EduCoins Deducted` : tx.status,
+          fineReason: meta.fineReason || 'Overdue Return'
+        };
+      });
+      console.log(`  ✅ Returning ${entries.length} transaction entries`);
+      console.log('========== END REQUEST =========\n');
+      return res.json({ success: true, entries, count: entries.length });
+    }
+
+    // Fallback to student penalty blocks (debit records)
     const filter = { 
       type: 'library-penalty-student',
       $or: [
@@ -966,7 +1387,7 @@ app.get('/api/library/ledger/student', async (req, res) => {
     const entries = (blocks || []).map((b) => {
       const payload = b.payload || {};
       const amount = Math.abs(Number(b.amount || payload.penaltyAmount || 0));
-      
+      const description = payload.bookName ? `Book Returned Successfully – ${amount} EduCoins Deducted` : `Fine Paid – ${amount} EduCoins`;
       return {
         txId: b.transactionId,
         hash: b.currentHash,
@@ -974,9 +1395,10 @@ app.get('/api/library/ledger/student', async (req, res) => {
         bookName: payload.bookName || 'Book',
         eduCoins: amount,
         dueDate: null,
-        returnDate: null,
+        returnDate: payload.returnDate || null,
         timestamp: b.timestamp || b.createdAt,
-        status: 'Verified on Blockchain'
+        status: description,
+        fineReason: payload.fineReason || 'Overdue Return'
       };
     });
 
@@ -1233,26 +1655,26 @@ app.post('/api/library/return-with-educoin', async (req, res) => {
     const returnStart = startOfDay(actualReturnDate);
     const msPerDay = 1000 * 60 * 60 * 24;
 
-    // derive penalty: prefer explicit edcoins; else days late; only if actually late
-    const basePenalty = Number(issued.edcoins || 0) || 0;
+    // derive penalty: calculate elapsed overdue days and only charge the remaining fine that has not already been deducted
+    const alreadyDeducted = Number(issued.edcoins || 0) || 0;
     const daysLate = dueStart ? Math.max(0, Math.floor((returnStart - dueStart) / msPerDay)) : 0;
-    let penaltyAmount = basePenalty || (daysLate > 0 ? daysLate : 0);
-    const isLate = ((dueStart && returnStart > dueStart) || penaltyAmount > 0);
-    
-    console.log('📚 Book return calculation:', { 
-      daysLate, 
-      basePenalty, 
-      penaltyAmount, 
-      isLate,
+    const penaltyAmount = Math.max(0, daysLate - alreadyDeducted);
+    const isActuallyLate = dueStart ? returnStart > dueStart : false;
+
+    console.log('📚 Book return calculation:', {
+      daysLate,
+      alreadyDeducted,
+      penaltyAmount,
+      isActuallyLate,
       dueDate: dueDate?.toISOString(),
       actualReturnDate: actualReturnDate.toISOString()
     });
 
-    // if not late or no penalty, just mark returned and exit (no wallet move, no ledger)
-    if (!isLate || penaltyAmount <= 0) {
+    // if book is not late or there is no remaining fine to collect, mark returned and exit
+    if (!isActuallyLate || penaltyAmount <= 0) {
       const updatedIssued = await IssuedBook.findOneAndUpdate(
         { _id: issued._id },
-        { $set: { returned: true, edcoins: 0, actualReturnDate } },
+        { $set: { returned: true, edcoins: Math.max(alreadyDeducted, daysLate), actualReturnDate } },
         { new: true }
       );
       try {
@@ -1277,6 +1699,8 @@ app.post('/api/library/return-with-educoin', async (req, res) => {
       dueDate: dueDate || null,
       returnDate: actualReturnDate,
       penaltyAmount,
+      fineReason: 'Overdue Return',
+      paymentStatus: 'Success',
       isLate: true,
       direction: 'student->library'
     };
@@ -1358,15 +1782,31 @@ app.post('/api/library/return-with-educoin', async (req, res) => {
       let txResult = null;
       try {
         await session.withTransaction(async () => {
-          // 1) Deduct student's coins atomically (require sufficient balance)
-          const studentFilter = { $or: orConditions, coins: { $gte: penaltyAmount } };
-          const updatedStudent = await Student.findOneAndUpdate(studentFilter, { $inc: { coins: -penaltyAmount } }, { new: true, session });
-          if (!updatedStudent) {
-            const exists = await Student.findOne({ $or: orConditions }).session(session);
-            if (!exists) {
-              const err = new Error('Student not found'); err.statusCode = 404; throw err;
-            }
+          // 1) Deduct student's total wallet balance atomically (coins + wallet_balance)
+          const studentDoc = await Student.findOne({ $or: orConditions }).session(session);
+          if (!studentDoc) {
+            const err = new Error('Student not found'); err.statusCode = 404; throw err;
+          }
+
+          const coins = typeof studentDoc.coins === 'number' ? studentDoc.coins : Number(studentDoc.coins || 0);
+          const walletBalance = typeof studentDoc.wallet_balance === 'number' ? studentDoc.wallet_balance : Number(studentDoc.wallet_balance || 0);
+          const availableBalance = coins + walletBalance;
+
+          if (availableBalance < penaltyAmount) {
             const err = new Error('Insufficient EduCoins'); err.statusCode = 400; throw err;
+          }
+
+          const inc = {};
+          if (coins >= penaltyAmount) {
+            inc.coins = -penaltyAmount;
+          } else {
+            inc.coins = -coins;
+            inc.wallet_balance = -(penaltyAmount - coins);
+          }
+
+          const updatedStudent = await Student.findOneAndUpdate({ _id: studentDoc._id }, { $inc: inc }, { new: true, session });
+          if (!updatedStudent) {
+            const err = new Error('Failed to update student wallet'); err.statusCode = 500; throw err;
           }
 
           // 2) Credit library amount_credited (upsert)
@@ -1394,6 +1834,8 @@ app.post('/api/library/return-with-educoin', async (req, res) => {
           } catch (e) { console.warn('Failed to increment book count (tx)', e); }
 
           // 5) Record transaction (penalty debit from student, credit to library)
+          const transactionBalanceAfter = (typeof updatedStudent.coins === 'number' ? updatedStudent.coins : Number(updatedStudent.coins || 0)) +
+            (typeof updatedStudent.wallet_balance === 'number' ? updatedStudent.wallet_balance : Number(updatedStudent.wallet_balance || 0));
           const txDocs = await Transaction.create([
             {
               txID: txId,
@@ -1403,12 +1845,20 @@ app.post('/api/library/return-with-educoin', async (req, res) => {
               amount: penaltyAmount,
               debitAmount: penaltyAmount,
               creditAmount: penaltyAmount,
-              studentBalanceAfter: updatedStudent.coins,
+              studentBalanceAfter: transactionBalanceAfter,
               description: `Late return penalty — ${metaBase.bookName}`,
               timestamp: actualReturnDate,
               status: 'completed',
               createdBy: 'library',
-              meta: metaBase
+              meta: {
+                ...metaBase,
+                studentName: updatedStudent.name || updatedStudent.studentName || '',
+                previousBalance: transactionBalanceAfter + penaltyAmount,
+                remainingBalance: transactionBalanceAfter,
+                libraryWalletCredit: penaltyAmount,
+                paymentStatus: 'Success',
+                fineReason: 'Overdue Return'
+              }
             }
           ], { session });
           const transaction = Array.isArray(txDocs) ? txDocs[0] : txDocs;
@@ -1429,6 +1879,11 @@ app.post('/api/library/return-with-educoin', async (req, res) => {
         txIdValue: txId,
         penaltyAmountValue: penaltyAmount
       });
+
+      const studentCoins = typeof txResult.student?.coins === 'number' ? txResult.student.coins : Number(txResult.student?.coins || 0);
+      const studentWallet = typeof txResult.student?.wallet_balance === 'number' ? txResult.student.wallet_balance : Number(txResult.student?.wallet_balance || 0);
+      txResult.previousBalance = studentCoins + studentWallet + penaltyAmount;
+      txResult.newBalance = studentCoins + studentWallet;
       console.log('📖 Ledger blocks written:', { 
         returnBlockId: ledgerBlocks.returnBlock?.transactionId,
         studentPenaltyBlockId: ledgerBlocks.studentPenaltyBlock?.transactionId,
@@ -1450,13 +1905,30 @@ app.post('/api/library/return-with-educoin', async (req, res) => {
       console.warn('Transaction failed or not supported, falling back to best-effort flow:', txErr && txErr.message ? txErr.message : txErr);
       // Non-transactional fallback: deduct student, credit library, mark returned, increment book count (best-effort)
 
-      // 1) Deduct student atomically
-      const studentFilter = { $or: orConditions, coins: { $gte: penaltyAmount } };
-      const updatedStudent = await Student.findOneAndUpdate(studentFilter, { $inc: { coins: -penaltyAmount } }, { new: true });
-      if (!updatedStudent) {
-        const exists = await Student.findOne({ $or: orConditions });
-        if (!exists) return res.status(404).json({ success: false, message: 'Student not found' });
+      // 1) Deduct student atomically from total wallet balance (coins + wallet_balance)
+      const studentDoc = await Student.findOne({ $or: orConditions });
+      if (!studentDoc) {
+        return res.status(404).json({ success: false, message: 'Student not found' });
+      }
+
+      const coins = typeof studentDoc.coins === 'number' ? studentDoc.coins : Number(studentDoc.coins || 0);
+      const walletBalance = typeof studentDoc.wallet_balance === 'number' ? studentDoc.wallet_balance : Number(studentDoc.wallet_balance || 0);
+      const availableBalance = coins + walletBalance;
+      if (availableBalance < penaltyAmount) {
         return res.status(400).json({ success: false, message: 'Insufficient EduCoins' });
+      }
+
+      const inc = {};
+      if (coins >= penaltyAmount) {
+        inc.coins = -penaltyAmount;
+      } else {
+        inc.coins = -coins;
+        inc.wallet_balance = -(penaltyAmount - coins);
+      }
+
+      const updatedStudent = await Student.findOneAndUpdate({ _id: studentDoc._id }, { $inc: inc }, { new: true });
+      if (!updatedStudent) {
+        return res.status(500).json({ success: false, message: 'Failed to update student wallet' });
       }
 
       // 2) Credit library (best-effort)
@@ -1483,6 +1955,8 @@ app.post('/api/library/return-with-educoin', async (req, res) => {
       } catch (e) { console.warn('Failed to increment book count (fallback)', e); }
 
       // 5) Record transaction
+      const combinedBalanceAfter = (typeof updatedStudent.coins === 'number' ? updatedStudent.coins : Number(updatedStudent.coins || 0)) +
+        (typeof updatedStudent.wallet_balance === 'number' ? updatedStudent.wallet_balance : Number(updatedStudent.wallet_balance || 0));
       const transaction = await Transaction.create({
         txID: txId,
         studentId: updatedStudent._id,
@@ -1491,12 +1965,19 @@ app.post('/api/library/return-with-educoin', async (req, res) => {
         amount: penaltyAmount,
         debitAmount: penaltyAmount,
         creditAmount: penaltyAmount,
-        studentBalanceAfter: updatedStudent.coins,
+        studentBalanceAfter: combinedBalanceAfter,
         description: `Late return penalty — ${metaBase.bookName}`,
         timestamp: actualReturnDate,
         status: 'completed',
         createdBy: 'library',
-        meta: metaBase
+        meta: {
+          ...metaBase,
+          studentName: updatedStudent.name || updatedStudent.studentName || '',
+          previousBalance: combinedBalanceAfter + penaltyAmount,
+          remainingBalance: combinedBalanceAfter,
+          libraryWalletCredit: penaltyAmount,
+          paymentStatus: 'Success'
+        }
       });
 
       // Blockchain (best-effort)
@@ -1514,7 +1995,17 @@ app.post('/api/library/return-with-educoin', async (req, res) => {
       }
 
       try { coinEmitter.emit('coinUpdate', { roll: updatedStudent.roll, coins: updatedStudent.coins }); } catch (e) {}
-      return res.json({ success: true, student: updatedStudent, issued: updatedIssued, transaction, fallback: true });
+      const updatedCombinedBalance = (typeof updatedStudent.coins === 'number' ? updatedStudent.coins : Number(updatedStudent.coins || 0)) +
+        (typeof updatedStudent.wallet_balance === 'number' ? updatedStudent.wallet_balance : Number(updatedStudent.wallet_balance || 0));
+      return res.json({
+        success: true,
+        student: updatedStudent,
+        issued: updatedIssued,
+        transaction,
+        fallback: true,
+        previousBalance: updatedCombinedBalance + penaltyAmount,
+        newBalance: updatedCombinedBalance
+      });
     }
   } catch (err) {
     console.error('Return-with-educoin error:', err && err.stack ? err.stack : err);
@@ -1604,12 +2095,16 @@ app.get('/api/studentdetails/:id', async (req, res) => {
     const student = await Student.findOne({ $or: orConditions }).lean();
     if (!student) return res.status(404).json({ success: false, message: 'Student not found' });
 
-    // Map fields to the simple shape the frontend expects (include coins and imageUrl)
+    // Map fields to the simple shape the frontend expects (include coins, wallet balance, and imageUrl)
+    const coins = typeof student.coins === 'number' ? student.coins : Number(student.coins || 0);
+    const walletBalance = typeof student.wallet_balance === 'number' ? student.wallet_balance : Number(student.wallet_balance || 0);
     return res.json({
       success: true,
       name: student.name || '',
       department: student.dept || '',
-      coins: student.coins || 0,
+      coins,
+      wallet_balance: walletBalance,
+      totalCoins: coins + walletBalance,
       imageUrl: student.imageUrl || ''
     });
   } catch (err) {
@@ -1703,13 +2198,10 @@ app.post('/api/stationary/checkout', async (req, res) => {
       return res.status(400).json({ success: false, message: 'Insufficient educoins' });
     }
 
-    // Credit stationary collection: increment amount_credited on a central stationary doc
-    const coll = mongoose.connection.collection('stationary');
-    const stationaryId = 'stationary';
-    const opts = { returnDocument: 'after', upsert: true };
-    const statRes = await coll.findOneAndUpdate({ id: stationaryId }, { $inc: { amount_credited: amt } }, opts);
+    // Note: No longer updating stale stationary collection field
+    // Summary endpoint now calculates from actual transactions
 
-    const newStationary = statRes && statRes.value ? statRes.value : null;
+    const newStationary = null;
 
     // Record stationary transaction and blockchain block
     try {
@@ -1756,7 +2248,7 @@ app.post('/api/stationary/checkout', async (req, res) => {
       console.warn('Stationary transaction recording failed:', e && e.message);
     }
 
-    return res.json({ success: true, student: updatedStudent, stationary: newStationary });
+    return res.json({ success: true, student: updatedStudent });
   } catch (err) {
     console.error('Error in /api/stationary/checkout', err);
     return res.status(500).json({ success: false, message: 'Server error' });
@@ -1778,6 +2270,17 @@ app.post('/confirmPayment', async (req, res) => {
         success: false, 
         message: 'Invalid studentId or totalAmount' 
       });
+    }
+
+    const stationaryGuard = await checkParentSpendingLimit({
+      studentId,
+      studentRoll: studentId,
+      category: 'stationary',
+      amount: amt
+    });
+
+    if (!stationaryGuard.allowed) {
+      return res.status(403).json({ success: false, blocked: true, code: stationaryGuard.code, message: stationaryGuard.message });
     }
 
     console.log(`\n[confirmPayment] ========== START PAYMENT ==========`);
@@ -1848,24 +2351,9 @@ app.post('/confirmPayment', async (req, res) => {
 
     console.log(`[confirmPayment] ✅ Student coins deducted - New balance: ${updatedStudent.coins}`);
 
-    // Credit stationary collection: find an existing stationary document (if any)
-    const coll = mongoose.connection.collection('stationary');
-    // Try to find any existing stationary document
-    let stationDoc = await coll.findOne({});
-    let stationaryResult = null;
-    if (stationDoc) {
-      // If the existing document uses amount_created (typo) prefer that, otherwise amount_credited
-      const fieldName = Object.prototype.hasOwnProperty.call(stationDoc, 'amount_created') ? 'amount_created' : 'amount_credited';
-      // increment chosen field
-      await coll.updateOne({ _id: stationDoc._id }, { $inc: { [fieldName]: amt } });
-      stationaryResult = await coll.findOne({ _id: stationDoc._id });
-    } else {
-      // create a new central stationary doc with amount_credited by default
-      const insertRes = await coll.insertOne({ id: 'stationary', amount_credited: amt });
-      stationaryResult = await coll.findOne({ _id: insertRes.insertedId });
-    }
-    
-    console.log(`[confirmPayment] ✅ Stationary collection credited`);
+    // Note: No longer updating stale stationary collection field
+    // Summary endpoint now calculates from actual transactions
+    console.log(`[confirmPayment] ✅ Transaction will be recorded and calculated in summary`);
 
     // Record stationary transaction and blockchain block
     try {
@@ -1916,7 +2404,7 @@ app.post('/confirmPayment', async (req, res) => {
     }
 
     console.log(`[confirmPayment] ========== END PAYMENT (SUCCESS) ==========\n`);
-    return res.json({ success: true, message: 'Payment Successful! EduCoins deducted from student and credited to stationary.', student: updatedStudent, stationary: stationaryResult });
+    return res.json({ success: true, message: 'Payment Successful! EduCoins deducted from student and credited to stationary.', student: updatedStudent });
   } catch (err) {
     console.error('[confirmPayment] ERROR:', err);
     console.error('[confirmPayment] Stack:', err.stack);
@@ -1924,15 +2412,31 @@ app.post('/confirmPayment', async (req, res) => {
   }
 });
 
-// Return stationary summary (amount_credited)
+// Return stationary summary (amount_credited) - calculated from actual transactions
 app.get('/api/stationary/summary', async (req, res) => {
   try {
-    const coll = mongoose.connection.collection('stationary');
-    const doc = await coll.findOne({});
-    if (!doc) return res.json({ success: true, amount_credited: 0 });
-    // support both possible field names
-    const amount = Number(doc.amount_credited || doc.amount_created || doc.amount || 0);
-    return res.json({ success: true, amount_credited: amount, raw: doc });
+    // Calculate from actual transactions (like admin does)
+    const stationaryTransactions = await Transaction.find({ 
+      createdBy: { $in: ["stationary", "stationery"] } 
+    }).lean();
+    
+    console.log('[Stationary Summary] Found transactions:', stationaryTransactions.length);
+    
+    const transactionTotal = stationaryTransactions.reduce((sum, tx) => {
+      const amount = Number(tx.creditAmount || tx.amount || 0);
+      return sum + amount;
+    }, 0);
+
+    console.log('[Stationary Summary] Total:', transactionTotal, 'from', stationaryTransactions.length, 'transactions');
+
+    return res.json({ 
+      success: true, 
+      amount_credited: transactionTotal,
+      debug: {
+        transactionCount: stationaryTransactions.length,
+        total: transactionTotal
+      }
+    });
   } catch (err) {
     console.error('Error in /api/stationary/summary', err);
     return res.status(500).json({ success: false, message: 'Server error' });
@@ -1945,6 +2449,17 @@ app.post('/api/studentdetails/:id/credit', async (req, res) => {
     const { id } = req.params;
     const amount = Number(req.body.amount || 0);
     if (!amount || amount <= 0) return res.status(400).json({ success: false, message: 'Invalid amount' });
+
+    const canteenGuard = await checkParentSpendingLimit({
+      studentId: id,
+      studentRoll: id,
+      category: 'canteen',
+      amount
+    });
+
+    if (!canteenGuard.allowed) {
+      return res.status(403).json({ success: false, blocked: true, code: canteenGuard.code, message: canteenGuard.message });
+    }
 
     const orConditions = [];
     if (mongoose.Types.ObjectId.isValid(id)) orConditions.push({ _id: id });
@@ -2083,37 +2598,153 @@ app.post('/api/students/credit-internal-coins', async (req, res) => {
 // - Blockchain ledger shows ALL verified transactions (global)
 // ============================================================================
 
-// Deduct educoins from a student atomically. Body: { amount: number, items: [...] }
+// Deduct educoins from a student atomically. Body: { amount: number, totalAmount: number, discountAmount: number, items: [...] }
 app.post('/api/studentdetails/:id/deduct', async (req, res) => {
   try {
     const { id } = req.params;
-    const amount = Number(req.body.amount || 0);
+    const amount = Number(req.body.amount ?? req.body.discountAmount ?? req.body.totalAmount ?? 0);
     if (!amount || amount <= 0) return res.status(400).json({ success: false, message: 'Invalid amount' });
+
+    const totalAmount = Number(req.body.totalAmount ?? amount);
+    const discountAmount = Number(req.body.discountAmount ?? amount);
 
     const orConditions = [];
     if (mongoose.Types.ObjectId.isValid(id)) orConditions.push({ _id: id });
     orConditions.push({ roll: id });
     orConditions.push({ roll: { $regex: `^${id}$`, $options: 'i' } });
 
-  // debug log
-  console.log('[deduct] id=', id, 'amount=', amount, 'body=', req.body);
+    console.log('[deduct] id=', id, 'amount=', amount, 'body=', req.body);
 
-    // We'll try to use a transaction. If transactions are not supported (standalone mongod),
-    // fall back to a safe non-transactional flow: deduct student atomically, then best-effort $inc to canteen.
+    const items = req.body?.items || [];
+    const canteenId = req.body?.canteenId || 'can001';
+    const buildTransactionPayload = (studentDoc, txId, timestamp) => ({
+      txID: txId,
+      studentId: studentDoc._id,
+      studentRoll: studentDoc.roll,
+      studentName: studentDoc.name || studentDoc.studentName || '',
+      items: items.map(it => ({
+        itemName: it.name || it.itemName,
+        quantity: it.quantity || it.qty || 1,
+        price: it.price || 0
+      })),
+      amount,
+      debitAmount: amount,
+      creditAmount: amount,
+      studentBalanceAfter: studentDoc.coins,
+      canteenBalanceAfter: 0,
+      description: `Canteen purchase - ${items.map(it => `${it.quantity}x ${it.name || it.itemName}`).join(', ')}`,
+      timestamp,
+      status: 'completed',
+      createdBy: 'canteen',
+      meta: { canteenId, totalAmount, discountAmount }
+    });
+
+    const runBestEffortFlow = async () => {
+      // Load student doc and attempt to deduct from wallet_balance first, then coins.
+      const studentDoc = await Student.findOne({ $or: orConditions });
+      if (!studentDoc) {
+        const err = new Error('Student not found');
+        err.statusCode = 404;
+        throw err;
+      }
+
+      let updated = null;
+      const walletBal = Number(studentDoc.wallet_balance || 0);
+      const coinsBal = Number(studentDoc.coins || 0);
+
+      if (walletBal >= amount) {
+        // Deduct entirely from wallet_balance
+        updated = await Student.findOneAndUpdate({ _id: studentDoc._id, wallet_balance: { $gte: amount } }, { $inc: { wallet_balance: -amount } }, { new: true });
+      } else if (coinsBal >= amount) {
+        // Deduct entirely from coins
+        updated = await Student.findOneAndUpdate({ _id: studentDoc._id, coins: { $gte: amount } }, { $inc: { coins: -amount } }, { new: true });
+      } else if (walletBal + coinsBal >= amount) {
+        // Consume wallet first, then coins for the remaining amount
+        const walletDeduct = walletBal;
+        const coinsDeduct = Math.max(0, amount - walletBal);
+        updated = await Student.findOneAndUpdate({ _id: studentDoc._id, coins: { $gte: coinsDeduct } }, { $inc: { wallet_balance: -walletDeduct, coins: -coinsDeduct } }, { new: true });
+      }
+
+      if (!updated) {
+        // Student exists but insufficient funds
+        const err = new Error('Insufficient EduCoins');
+        err.statusCode = 400;
+        throw err;
+      }
+
+      try {
+        const coll = mongoose.connection.collection('canteen');
+        await coll.updateOne(
+          { $or: [{ id: canteenId }, { id: { $regex: `^${canteenId}$`, $options: 'i' } }] },
+          { $inc: { amount_credited: amount }, $setOnInsert: { id: canteenId, name: 'Canteen' } },
+          { upsert: true }
+        );
+      } catch (e) {
+        console.error('[deduct-fallback] canteen credit failed (best-effort):', e);
+      }
+
+      const txId = randomBytes(8).toString('hex').toUpperCase();
+      const timestamp = new Date();
+      const canteenDoc = await mongoose.connection.collection('canteen').findOne({
+        $or: [{ id: canteenId }, { id: { $regex: `^${canteenId}$`, $options: 'i' } }]
+      });
+
+      let transaction = null;
+      try {
+        transaction = await Transaction.create({
+          ...buildTransactionPayload(updated, txId, timestamp),
+          canteenBalanceAfter: canteenDoc?.amount_credited || 0
+        });
+
+        await blockchain.addBlock({
+          txID: txId,
+          studentId: updated._id,
+          studentRoll: updated.roll,
+          items,
+          amount,
+          debitAmount: amount,
+          creditAmount: amount,
+          timestamp,
+          status: '✔ Verified',
+          type: 'canteen-purchase'
+        });
+      } catch (e) {
+        console.warn('Transaction or blockchain recording failed (fallback):', e && e.message);
+      }
+
+      try { coinEmitter.emit('coinUpdate', { roll: updated.roll, coins: updated.coins }); } catch (e) { /* ignore */ }
+      return { success: true, coins: updated.coins, wallet_balance: updated.wallet_balance || 0, totalCoins: (Number(updated.coins || 0) + Number(updated.wallet_balance || 0)), name: updated.name, department: updated.dept, txId, transaction };
+    };
+
     let transactionResult = null;
 
-    try {
+    if (await supportsTransactions()) {
       const session = await mongoose.startSession();
       try {
         await session.withTransaction(async () => {
-          // Attempt to atomically decrement coins only when there are enough coins
-          const filter = { $or: orConditions, coins: { $gte: amount } };
-          const update = { $inc: { coins: -amount } };
-          const opts = { new: true, session };
+          // Load student within transaction and deduct from wallet_balance first, then coins
+          const studentDoc = await Student.findOne({ $or: orConditions }).session(session);
+          if (!studentDoc) {
+            const err = new Error('Student not found');
+            err.statusCode = 404;
+            throw err;
+          }
 
-          const updated = await Student.findOneAndUpdate(filter, update, opts);
+          let updated = null;
+          const walletBal = Number(studentDoc.wallet_balance || 0);
+          const coinsBal = Number(studentDoc.coins || 0);
+
+          if (walletBal >= amount) {
+            updated = await Student.findOneAndUpdate({ _id: studentDoc._id, wallet_balance: { $gte: amount } }, { $inc: { wallet_balance: -amount } }, { new: true, session });
+          } else if (coinsBal >= amount) {
+            updated = await Student.findOneAndUpdate({ _id: studentDoc._id, coins: { $gte: amount } }, { $inc: { coins: -amount } }, { new: true, session });
+          } else if (walletBal + coinsBal >= amount) {
+            const walletDeduct = walletBal;
+            const coinsDeduct = Math.max(0, amount - walletBal);
+            updated = await Student.findOneAndUpdate({ _id: studentDoc._id, coins: { $gte: coinsDeduct } }, { $inc: { wallet_balance: -walletDeduct, coins: -coinsDeduct } }, { new: true, session });
+          }
+
           if (!updated) {
-            // Could be not found or insufficient funds
             const exists = await Student.findOne({ $or: orConditions }).session(session);
             console.log('[deduct] exists=', !!exists);
             if (!exists) {
@@ -2126,53 +2757,28 @@ app.post('/api/studentdetails/:id/deduct', async (req, res) => {
             throw err;
           }
 
-          // If the frontend provided a canteenId, credit the canteen's amount_credited field (upsert)
-          const canteenId = req.body?.canteenId;
-          if (canteenId) {
-            const coll = mongoose.connection.collection('canteen');
-            const upd = await coll.updateOne(
-              { $or: [{ id: canteenId }, { id: { $regex: `^${canteenId}$`, $options: 'i' } }] },
-              { $inc: { amount_credited: amount }, $setOnInsert: { id: canteenId, name: 'Canteen' } },
-              { session, upsert: true }
-            );
-            console.log('[deduct] canteen update result (tx):', { matchedCount: upd.matchedCount, modifiedCount: upd.modifiedCount, upsertedId: upd.upsertedId });
-          }
+          const coll = mongoose.connection.collection('canteen');
+          await coll.updateOne(
+            { $or: [{ id: canteenId }, { id: { $regex: `^${canteenId}$`, $options: 'i' } }] },
+            { $inc: { amount_credited: amount }, $setOnInsert: { id: canteenId, name: 'Canteen' } },
+            { session, upsert: true }
+          );
 
-          // Create SINGLE unified transaction record (not debit + credit separately)
           const txId = randomBytes(8).toString('hex').toUpperCase();
-          const items = req.body?.items || [];
           const timestamp = new Date();
-          
-          // Single transaction with both debit and credit info
-          await Transaction.create({
-            txID: txId,
-            studentId: updated._id,
-            studentRoll: updated.roll,
-            items: items.map(it => ({
-              itemName: it.name || it.itemName,
-              quantity: it.quantity || it.qty || 1,
-              price: it.price || 0
-            })),
-            amount: amount,
-            debitAmount: amount,                // Student paid this much
-            creditAmount: amount,               // Canteen received this much
-            studentBalanceAfter: updated.coins,
-            canteenBalanceAfter: (await mongoose.connection.collection('canteen').findOne({ id: req.body?.canteenId || 'can001' }))?.amount_credited || 0,
-            description: `Canteen purchase - ${items.map(it => `${it.quantity}x ${it.name}`).join(', ')}`,
-            timestamp: timestamp,
-            status: 'completed',
-            createdBy: 'canteen',
-            meta: { canteenId: req.body?.canteenId || 'can001' }
+          const canteenDoc = await coll.findOne({
+            $or: [{ id: canteenId }, { id: { $regex: `^${canteenId}$`, $options: 'i' } }]
           }, { session });
 
-          // Blockchain block
+          const [createdTransaction] = await Transaction.create([{ ...buildTransactionPayload(updated, txId, timestamp), canteenBalanceAfter: canteenDoc?.amount_credited || 0 }], { session });
+
           try {
             await blockchain.addBlock({
               txID: txId,
               studentId: updated._id,
               studentRoll: updated.roll,
               items,
-              amount: amount,
+              amount,
               debitAmount: amount,
               creditAmount: amount,
               timestamp,
@@ -2182,117 +2788,32 @@ app.post('/api/studentdetails/:id/deduct', async (req, res) => {
           } catch (e) {
             console.warn('Blockchain addBlock failed (tx):', e && e.message);
           }
-          // Emit coin update for SSE if needed
-          try { coinEmitter.emit('coinUpdate', { roll: updated.roll, coins: updated.coins }); } catch (e) { /* ignore */ }
 
-          transactionResult = { success: true, coins: updated.coins, name: updated.name, department: updated.dept, txId };
+          try { coinEmitter.emit('coinUpdate', { roll: updated.roll, coins: updated.coins }); } catch (e) { /* ignore */ }
+          transactionResult = { success: true, coins: updated.coins, wallet_balance: updated.wallet_balance || 0, totalCoins: (Number(updated.coins || 0) + Number(updated.wallet_balance || 0)), name: updated.name, department: updated.dept, txId, transaction: createdTransaction };
         }, { readPreference: 'primary' });
       } finally {
         session.endSession();
       }
-    } catch (txErr) {
-      // If the error indicates transactions are not supported, fall back to non-transactional path.
-      console.warn('[deduct] transaction failed, attempting fallback:', txErr && txErr.message);
-      const txNotSupported = String(txErr?.message || '').toLowerCase().includes('transaction') || String(txErr?.message || '').toLowerCase().includes('replica set');
-      if (!txNotSupported) {
-        // Non-recoverable transaction error; rethrow to outer catch
-        throw txErr;
-      }
+    }
 
-      // Fallback: decrement student (atomic) then best-effort credit canteen.
-      const filter = { $or: orConditions, coins: { $gte: amount } };
-      const update = { $inc: { coins: -amount } };
-      const opts = { new: true };
-
-      const updated = await Student.findOneAndUpdate(filter, update, opts);
-      if (!updated) {
-        const exists = await Student.findOne({ $or: orConditions });
-        console.log('[deduct-fallback] exists=', !!exists);
-        if (!exists) {
-          const err = new Error('Student not found');
-          err.statusCode = 404;
-          throw err;
-        }
-        const err = new Error('Insufficient EduCoins');
-        err.statusCode = 400;
-        throw err;
-      }
-
-      // Best-effort canteen credit (no transaction)
-      try {
-        const canteenId = req.body?.canteenId;
-        if (canteenId) {
-          const coll = mongoose.connection.collection('canteen');
-          const upd = await coll.updateOne(
-            { $or: [{ id: canteenId }, { id: { $regex: `^${canteenId}$`, $options: 'i' } }] },
-            { $inc: { amount_credited: amount }, $setOnInsert: { id: canteenId, name: 'Canteen' } },
-            { upsert: true }
-          );
-          console.log('[deduct-fallback] canteen update result:', { matchedCount: upd.matchedCount, modifiedCount: upd.modifiedCount, upsertedId: upd.upsertedId });
-        }
-      } catch (e) {
-        console.error('[deduct-fallback] canteen credit failed (best-effort):', e);
-        // do not revert student deduction in fallback
-      }
-
-      // Create unified Transaction record and blockchain block (fallback path)
-      const txId = randomBytes(8).toString('hex').toUpperCase();
-      const items = req.body?.items || [];
-      const timestamp = new Date();
-      
-      try {
-        // Single unified transaction
-        await Transaction.create({
-          txID: txId,
-          studentId: updated._id,
-          studentRoll: updated.roll,
-          items: items.map(it => ({
-            itemName: it.name || it.itemName,
-            quantity: it.quantity || it.qty || 1,
-            price: it.price || 0
-          })),
-          amount: amount,
-          debitAmount: amount,
-          creditAmount: amount,
-          studentBalanceAfter: updated.coins,
-          description: `Canteen purchase - ${items.map(it => `${it.quantity}x ${it.name}`).join(', ')}`,
-          timestamp: timestamp,
-          status: 'completed',
-          createdBy: 'canteen',
-          meta: { canteenId: req.body?.canteenId || 'can001' }
-        });
-
-        // Blockchain block
-        await blockchain.addBlock({
-          txID: txId,
-          studentId: updated._id,
-          studentRoll: updated.roll,
-          items,
-          amount: amount,
-          debitAmount: amount,
-          creditAmount: amount,
-          timestamp,
-          status: '✔ Verified',
-          type: 'canteen-purchase'
-        });
-      } catch (e) {
-        console.warn('Transaction or blockchain recording failed (fallback):', e && e.message);
-      }
-
-      try { coinEmitter.emit('coinUpdate', { roll: updated.roll, coins: updated.coins }); } catch (e) { /* ignore */ }
-      transactionResult = { success: true, coins: updated.coins, name: updated.name, department: updated.dept, txId };
+    if (!transactionResult) {
+      transactionResult = await runBestEffortFlow();
     }
 
     if (!transactionResult) {
       return res.status(500).json({ success: false, message: 'Transaction failed' });
     }
 
+    // Temporary debug log: show deduct result for client-side confirmation troubleshooting
+    try {
+      console.log('DEDUCT_RESULT', { id: id, txId: transactionResult?.txId, success: Boolean(transactionResult?.success), coins: transactionResult?.coins });
+    } catch (e) { /* ignore logging errors */ }
+
     return res.json(transactionResult);
-    } catch (err) {
-    // Log full stack for debugging (dev only)
+  } catch (err) {
     console.error('Deduct error:', err && err.stack ? err.stack : err);
     const status = err?.statusCode || 500;
-    // Return detailed error message in dev for easier debugging
     const msg = (process.env.NODE_ENV === 'production') ? (err?.message || 'Server error') : (err?.message || String(err));
     return res.status(status).json({ success: false, message: msg });
   }
@@ -2349,8 +2870,20 @@ app.get('/api/health', (req, res) => {
   }
 });
 
-// Connect DB
-connectDB();
+// Connect DB and schedule daily overdue penalty processing
+connectDB().then(() => {
+  const runSweep = async () => {
+    try {
+      const result = await processOverdueLibraryPenalties();
+      console.log('📚 Library overdue penalty sweep finished:', result);
+    } catch (err) {
+      console.error('📚 Library overdue penalty sweep failed:', err);
+    }
+  };
+
+  setTimeout(runSweep, 5000);
+  setInterval(runSweep, 24 * 60 * 60 * 1000);
+});
 
 // Diagnostic: list registered routes (dev only)
 app.get('/__routes', (req, res) => {

@@ -1,5 +1,4 @@
-import React, { useEffect, useState, useCallback } from 'react';
-
+﻿import React, { useEffect, useState, useCallback } from 'react';
 import showToast from '../utils/toast';
 
 const HomePage = () => {
@@ -28,13 +27,22 @@ const HomePage = () => {
   const [rewardsStats, setRewardsStats] = useState(null);
   
   // Multi-ledger system
-  const [activeLedger, setActiveLedger] = useState('attendance'); // 'attendance' | 'canteen' | 'library' | 'stationary'
+  const [activeLedger, setActiveLedger] = useState('attendance'); // 'attendance' | 'canteen' | 'library' | 'stationary' | 'parent'
   const [canteenLedger, setCanteenLedger] = useState([]);
   const [canteenLoading, setCanteenLoading] = useState(false);
   const [libraryLedger, setLibraryLedger] = useState([]);
   const [libraryLoading, setLibraryLoading] = useState(false);
   const [stationaryLedger, setStationaryLedger] = useState([]);
   const [stationaryLoading, setStationaryLoading] = useState(false);
+  const [parentLedger, setParentLedger] = useState([]);
+  const [parentLoading, setParentLoading] = useState(false);
+  const [parentNotificationCount, setParentNotificationCount] = useState(0);
+
+  const normalizeSemester = (value) => String(value ?? '').trim();
+  const toNumber = (value) => {
+    const n = Number(value);
+    return Number.isFinite(n) ? n : 0;
+  };
 
   useEffect(() => {
     // Try to load student from localStorage first
@@ -409,6 +417,84 @@ const HomePage = () => {
     return () => { mounted = false; clearInterval(tid); };
   }, [student]);
 
+  // Fetch parent deposit ledger (wallet credits from parent deposits)
+  useEffect(() => {
+    if (!student || !student.roll) return;
+    let mounted = true;
+    const seenKey = `parentLedgerSeen:${String(student.roll || student._id || '')}`;
+
+    const getLatestParentTimestamp = (list) => {
+      const times = (list || []).map((tx) => {
+        const raw = tx?.timestamp || tx?.createdAt || tx?.date;
+        const ms = raw ? new Date(raw).getTime() : NaN;
+        return Number.isFinite(ms) ? ms : NaN;
+      }).filter(Number.isFinite);
+      return times.length ? new Date(Math.max(...times)).toISOString() : null;
+    };
+
+    const markParentLedgerSeen = (list) => {
+      const latest = getLatestParentTimestamp(list);
+      if (latest) localStorage.setItem(seenKey, latest);
+      setParentNotificationCount(0);
+    };
+
+    const fetchParentLedger = async () => {
+      setParentLoading(true);
+      try {
+        let r;
+        try { r = await fetch(`http://localhost:5000/api/admin/transactions?studentRoll=${encodeURIComponent(student.roll)}&limit=200`); }
+        catch (e) { r = await fetch(`/api/admin/transactions?studentRoll=${encodeURIComponent(student.roll)}&limit=200`); }
+        const json = await r.json();
+        if (!mounted) return;
+        if (json && json.success) {
+          const list = Array.isArray(json.transactions) ? json.transactions : [];
+          const parentOnly = list.filter((tx) => {
+            const createdBy = String(tx?.createdBy || '').toLowerCase();
+            const desc = String(tx?.description || '').toLowerCase();
+            const hasParentMeta = Boolean(tx?.meta && (
+              tx.meta.depositAmount !== undefined ||
+              tx.meta.coinsAdded !== undefined ||
+              tx.meta.parentName ||
+              tx.meta.parentPhone
+            ));
+            return createdBy === 'parent' || createdBy === 'admission' || hasParentMeta || desc.includes('parent deposit') || desc.includes('admission deposit');
+          });
+          setParentLedger(parentOnly);
+
+          if (activeLedger === 'parent') {
+            markParentLedgerSeen(parentOnly);
+          } else {
+            const lastSeen = localStorage.getItem(seenKey);
+            if (!lastSeen) {
+              // First load: mark existing rows as seen to avoid old notifications.
+              markParentLedgerSeen(parentOnly);
+            } else {
+              const seenMs = new Date(lastSeen).getTime();
+              const unseen = parentOnly.filter((tx) => {
+                const raw = tx?.timestamp || tx?.createdAt || tx?.date;
+                const txMs = raw ? new Date(raw).getTime() : NaN;
+                return Number.isFinite(txMs) && Number.isFinite(seenMs) && txMs > seenMs;
+              }).length;
+              setParentNotificationCount(unseen);
+            }
+          }
+        } else {
+          setParentLedger([]);
+          setParentNotificationCount(0);
+        }
+      } catch (err) {
+        console.error('Failed to load parent ledger', err);
+        setParentLedger([]);
+        setParentNotificationCount(0);
+      } finally {
+        if (mounted) setParentLoading(false);
+      }
+    };
+    fetchParentLedger();
+    const tid = setInterval(fetchParentLedger, 30000);
+    return () => { mounted = false; clearInterval(tid); };
+  }, [student, activeLedger]);
+
   // SSE subscription for real-time coin updates (try backend absolute URL first, then fallback)
   useEffect(() => {
     if (!student || !student.roll) return;
@@ -587,16 +673,28 @@ const HomePage = () => {
       try {
         const updated = e.detail && e.detail.student;
         if (!updated) return;
-        const identifier = student && (student._id || student.roll);
-        const updatedId = updated._id || updated.roll;
-        if (identifier && updatedId && String(identifier) === String(updatedId)) {
-          setStudent(updated);
-        }
+        const currentIds = new Set([
+          String(student?._id || '').trim(),
+          String(student?.roll || '').trim()
+        ].filter(Boolean));
+        const updatedIds = new Set([
+          String(updated._id || '').trim(),
+          String(updated.roll || '').trim()
+        ].filter(Boolean));
+        const matches = [...updatedIds].some((id) => currentIds.has(id));
+        if (!matches) return;
+
+        setStudent((prev) => {
+          if (!prev) return updated;
+          return { ...prev, ...updated };
+        });
+        refreshStudentDetails();
+        if (walletOpen) refreshStudentTransactions();
       } catch (err) { /* ignore */ }
     };
     window.addEventListener('studentUpdated', handler);
     return () => window.removeEventListener('studentUpdated', handler);
-  }, [student]);
+  }, [student, walletOpen]);
 
   // poll student details (to pick up updated coins) every 10s
   useEffect(() => {
@@ -613,7 +711,12 @@ const HomePage = () => {
           setStudent(prev => {
             if (!prev) return json.student;
             // avoid replacing state if the core fields didn't change
-            if (prev.coins === json.student.coins && prev.email === json.student.email && prev.name === json.student.name) return prev;
+            if (
+              prev.coins === json.student.coins &&
+              prev.wallet_balance === json.student.wallet_balance &&
+              prev.email === json.student.email &&
+              prev.name === json.student.name
+            ) return prev;
             return json.student;
           });
         }
@@ -626,6 +729,52 @@ const HomePage = () => {
     return () => { mounted = false; clearInterval(tid); };
   }, [student]);
 
+  async function refreshStudentTransactions() {
+    if (!student) return;
+    try {
+      const params = new URLSearchParams();
+      if (student._id) params.set('studentId', student._id);
+      if (student.roll) params.set('studentRoll', student.roll);
+      params.set('limit', '200');
+      const query = params.toString();
+      let r;
+      try { r = await fetch(`http://localhost:5000/api/admin/transactions?${query}`); }
+      catch (e) { r = await fetch(`/api/admin/transactions?${query}`); }
+      const js = await r.json();
+      const list = js && js.success && Array.isArray(js.transactions) ? js.transactions : [];
+      list.sort((a, b) => new Date(b.timestamp || b.createdAt || 0).getTime() - new Date(a.timestamp || a.createdAt || 0).getTime());
+      setTransactions(list);
+    } catch (err) {
+      console.error('Failed to load transactions', err);
+      setTransactions([]);
+    }
+  }
+
+  async function refreshStudentDetails() {
+    if (!student) return;
+    try {
+      const identifier = student._id || student.roll;
+      let r;
+      try { r = await fetch(`http://localhost:5000/api/admin/student/${encodeURIComponent(identifier)}`); }
+      catch (e) { r = await fetch(`/api/admin/student/${encodeURIComponent(identifier)}`); }
+      const json = await r.json();
+      if (json && json.success && json.student) {
+        setStudent(prev => {
+          if (!prev) return json.student;
+          if (
+            prev.coins === json.student.coins &&
+            prev.wallet_balance === json.student.wallet_balance &&
+            prev.email === json.student.email &&
+            prev.name === json.student.name
+          ) return prev;
+          return json.student;
+        });
+      }
+    } catch (err) {
+      console.error('Failed to refresh student details', err);
+    }
+  }
+
   // fetch transactions when wallet modal opens
   // IMPORTANT: This fetches ONLY this student's DEBIT transactions (what they paid)
   // Each student has their own individual debit history
@@ -635,23 +784,36 @@ const HomePage = () => {
     (async () => {
       setTxLoading(true);
       try {
-        const identifier = student._id || student.roll;
-        let r;
-        // Fetch this student's unified transactions (what they spent/received)
-        try { r = await fetch(`http://localhost:5000/api/admin/transactions?studentId=${encodeURIComponent(identifier)}&limit=200`); }
-        catch (e) { r = await fetch(`/api/admin/transactions?studentId=${encodeURIComponent(identifier)}&limit=200`); }
-        const js = await r.json();
-        if (!mounted) return;
-        if (js && js.success) setTransactions(js.transactions || []);
-      } catch (err) {
-        console.error('Failed to load transactions', err);
-        setTransactions([]);
+        await refreshStudentTransactions();
       } finally {
         if (mounted) setTxLoading(false);
       }
     })();
     return () => { mounted = false; };
   }, [walletOpen, student]);
+
+  useEffect(() => {
+    if (!student) return;
+    const handleTransactionUpdate = () => {
+      if (!walletOpen) return;
+      refreshStudentTransactions();
+      refreshStudentDetails();
+    };
+
+    const handleStorageEvent = (event) => {
+      if (event.key === 'educoin:canteenTransactionUpdated') {
+        handleTransactionUpdate();
+      }
+    };
+
+    window.addEventListener('educoinCanteenTransactionUpdated', handleTransactionUpdate);
+    window.addEventListener('storage', handleStorageEvent);
+
+    return () => {
+      window.removeEventListener('educoinCanteenTransactionUpdated', handleTransactionUpdate);
+      window.removeEventListener('storage', handleStorageEvent);
+    };
+  }, [student, walletOpen]);
 
   // open subject modal and fetch session details
   const openSubject = async (subject) => {
@@ -837,6 +999,17 @@ const HomePage = () => {
     );
   }
 
+  const baseCoins = Number(student?.coins || 0);
+  const walletCoins = Number(student?.wallet_balance || 0);
+  const totalEduCoins = baseCoins + walletCoins;
+  const getParentDepositAmount = (tx) => Number(tx?.meta?.depositAmount || tx?.items?.[0]?.price || 0);
+  const getParentCoins = (tx) => {
+    const rupees = getParentDepositAmount(tx);
+    if (Number.isFinite(rupees) && rupees > 0) return Number(rupees.toFixed(2));
+    return Number(tx?.creditAmount || tx?.meta?.coinsAdded || 0);
+  };
+  const formatEd = (n) => Number(n || 0).toLocaleString('en-IN', { maximumFractionDigits: 2 });
+
   return (
     <div style={{ padding: '24px' }}>
       {/* Wallet icon top-right */}
@@ -858,11 +1031,12 @@ const HomePage = () => {
           }}
         >
           <span style={{ fontSize: 22 }}>💼</span>
-          <span style={{ fontWeight: 800, fontSize: 18 }}>{typeof student.coins === 'number' ? student.coins : (student.coins || 0)}</span>
+          <span style={{ fontWeight: 800, fontSize: 18 }}>{totalEduCoins}</span>
         </button>
       </div>
       <h1 style={{ marginBottom: 8 }}>Hello {student.name}, welcome to your dashboard</h1>
       <h2 style={{ marginTop: 0, fontSize: '1rem', color: '#374151' }}>Student Details</h2>
+      
       {error && <p style={{ color: 'crimson' }}>{error}</p>}
 
       {/* Two-column layout: profile on the left (top-left corner) and attendance summary to its right */}
@@ -883,7 +1057,7 @@ const HomePage = () => {
             <p style={{ margin: '6px 0' }}><strong>Section:</strong> {student.section || '-'}</p>
             <p style={{ margin: '6px 0' }}><strong>Semester:</strong> {student.sem}</p>
             <p style={{ margin: '6px 0' }}><strong>Email:</strong> {student.email}</p>
-            <p style={{ margin: '6px 0' }}><strong>EduCoins:</strong> {typeof student.coins === 'number' ? student.coins : (student.coins || 0)}</p>
+            <p style={{ margin: '6px 0' }}><strong>EduCoins:</strong> {totalEduCoins}</p>
           </div>
           {/* Student's assigned events */}
           <div style={{ marginTop: 16 }}>
@@ -1239,6 +1413,39 @@ const HomePage = () => {
               >
                 ✏️ Stationary
               </button>
+              <button
+                onClick={() => {
+                  setActiveLedger('parent');
+                  const seenKey = `parentLedgerSeen:${String(student?.roll || student?._id || '')}`;
+                  const times = (parentLedger || []).map((tx) => {
+                    const raw = tx?.timestamp || tx?.createdAt || tx?.date;
+                    const ms = raw ? new Date(raw).getTime() : NaN;
+                    return Number.isFinite(ms) ? ms : NaN;
+                  }).filter(Number.isFinite);
+                  if (times.length) {
+                    localStorage.setItem(seenKey, new Date(Math.max(...times)).toISOString());
+                  }
+                  setParentNotificationCount(0);
+                }}
+                style={{
+                  padding: '10px 20px',
+                  background: activeLedger === 'parent' ? '#06b6d4' : 'transparent',
+                  color: activeLedger === 'parent' ? '#fff' : '#6b7280',
+                  border: 'none',
+                  borderBottom: activeLedger === 'parent' ? '3px solid #06b6d4' : '3px solid transparent',
+                  fontWeight: activeLedger === 'parent' ? 700 : 500,
+                  fontSize: 14,
+                  cursor: 'pointer',
+                  transition: 'all 0.2s',
+                  borderRadius: '4px 4px 0 0'
+                }}
+              >
+                👪 Parent {parentNotificationCount > 0 && (
+                  <span style={{ marginLeft: 8, background: '#ef4444', color: '#fff', borderRadius: 999, padding: '1px 7px', fontSize: 11, fontWeight: 700 }}>
+                    {parentNotificationCount}
+                  </span>
+                )}
+              </button>
             </div>
 
             {/* Ledger Content - Only show active ledger */}
@@ -1416,7 +1623,7 @@ const HomePage = () => {
               {activeLedger === 'library' && (
                 <div>
                   <h3 style={{ fontSize: 16, fontWeight: 700, marginBottom: 16, color: '#8b5cf6' }}>
-                    Library Ledger (Blockchain)
+                    Library Fine Payment History
                   </h3>
                   {(() => {
                     console.log('📖 [RENDER] Library tab - libraryLoading:', libraryLoading);
@@ -1455,7 +1662,7 @@ const HomePage = () => {
                       })()}
 
                       <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
-                        <div style={{ fontSize: 12, color: '#6b7280', marginBottom: 8, fontWeight: 500 }}>Recent Library Transactions</div>
+                        <div style={{ fontSize: 12, color: '#6b7280', marginBottom: 8, fontWeight: 500 }}>Recent Library Fine Transactions</div>
                         {libraryLedger.slice(0, 18).map((entry, idx) => {
                           const ts = entry.timestamp || entry.date || entry.createdAt;
                           const txDate = ts ? new Date(ts).toLocaleString('en-US', { month: 'short', day: 'numeric', year: 'numeric', hour: '2-digit', minute: '2-digit' }) : 'Unknown';
@@ -1576,6 +1783,80 @@ const HomePage = () => {
                 </div>
               )}
 
+              {/* PARENT LEDGER */}
+              {activeLedger === 'parent' && (
+                <div>
+                  <h3 style={{ fontSize: 16, fontWeight: 700, marginBottom: 16, color: '#0891b2' }}>
+                    Parent Wallet Funding Ledger
+                  </h3>
+                  {parentLoading ? (
+                    <div style={{ color: '#6b7280' }}>Loading parent transactions…</div>
+                  ) : parentLedger && parentLedger.length > 0 ? (
+                    <>
+                      <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(220px, 1fr))', gap: 12, marginBottom: 16 }}>
+                        <div style={{ background: '#ecfeff', border: '1px solid #a5f3fc', borderRadius: 8, padding: 14 }}>
+                          <div style={{ fontSize: 12, color: '#155e75', fontWeight: 600, marginBottom: 4 }}>Total Deposits</div>
+                          <div style={{ fontSize: 24, fontWeight: 800, color: '#0e7490' }}>{parentLedger.length}</div>
+                          <div style={{ fontSize: 11, color: '#06b6d4', marginTop: 2 }}>wallet funding transactions</div>
+                        </div>
+                        <div style={{ background: '#f0fdfa', border: '1px solid #99f6e4', borderRadius: 8, padding: 14 }}>
+                          <div style={{ fontSize: 12, color: '#065f46', fontWeight: 600, marginBottom: 4 }}>Total Money Deposited</div>
+                          <div style={{ fontSize: 24, fontWeight: 800, color: '#0f766e' }}>
+                            ₹{formatEd(parentLedger.reduce((sum, tx) => sum + getParentDepositAmount(tx), 0))}
+                          </div>
+                          <div style={{ fontSize: 11, color: '#14b8a6', marginTop: 2 }}>from parent to wallet</div>
+                        </div>
+                        <div style={{ background: '#eff6ff', border: '1px solid #bfdbfe', borderRadius: 8, padding: 14 }}>
+                          <div style={{ fontSize: 12, color: '#1e3a8a', fontWeight: 600, marginBottom: 4 }}>EduCoins Added</div>
+                          <div style={{ fontSize: 24, fontWeight: 800, color: '#1d4ed8' }}>
+                            +{formatEd(parentLedger.reduce((sum, tx) => sum + getParentCoins(tx), 0))} ED
+                          </div>
+                          <div style={{ fontSize: 11, color: '#3b82f6', marginTop: 2 }}>credited to wallet</div>
+                        </div>
+                      </div>
+
+                      <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
+                        <div style={{ fontSize: 12, color: '#6b7280', marginBottom: 8, fontWeight: 500 }}>Recent Parent Transactions</div>
+                        {parentLedger.slice(0, 15).map((tx, idx) => {
+                          const ts = tx.timestamp || tx.date || tx.createdAt;
+                          const txDate = ts ? new Date(ts).toLocaleString() : 'Unknown';
+                          const rupees = getParentDepositAmount(tx);
+                          const coins = getParentCoins(tx);
+                          const parentName = tx?.meta?.parentName || student?.parentName || 'Parent';
+                          const parentPhone = tx?.meta?.parentPhone || student?.parentPhone || '';
+                          return (
+                            <div key={idx} style={{ background: '#fff', border: '1px solid #e5e7eb', borderRadius: 8, padding: 12 }}>
+                              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start' }}>
+                                <div style={{ flex: 1 }}>
+                                  <div style={{ fontSize: 13, fontWeight: 700, color: '#1f2937' }}>
+                                    Parent deposit: ₹{formatEd(rupees)} → +{formatEd(coins)} ED
+                                  </div>
+                                  <div style={{ fontSize: 12, color: '#6b7280', marginTop: 3 }}>{txDate}</div>
+                                  <div style={{ fontSize: 11, color: '#4b5563', marginTop: 6 }}>
+                                    By: <strong>{parentName}</strong>{parentPhone ? ` (${parentPhone})` : ''}
+                                  </div>
+                                  <div style={{ fontSize: 10, color: '#9ca3af', marginTop: 6 }}>
+                                    TxID: {String(tx.txID || tx._id || '').slice(0, 10)}...
+                                  </div>
+                                </div>
+                                <div style={{ textAlign: 'right' }}>
+                                  <div style={{ fontSize: 18, fontWeight: 800, color: '#10b981' }}>+{formatEd(coins)} ED</div>
+                                  <div style={{ fontSize: 11, color: '#6b7280', marginTop: 2 }}>Wallet Credit</div>
+                                </div>
+                              </div>
+                            </div>
+                          );
+                        })}
+                      </div>
+                    </>
+                  ) : (
+                    <div style={{ color: '#6b7280', textAlign: 'center', padding: 40 }}>
+                      No parent wallet transactions yet.
+                    </div>
+                  )}
+                </div>
+              )}
+
             </div>
           </section>
 
@@ -1633,7 +1914,7 @@ const HomePage = () => {
             </div>
             <div style={{ marginTop: 14 }}>
               <p style={{ margin: 0 }}>Current balance:</p>
-              <div style={{ marginTop: 10, fontSize: 36, fontWeight: 800 }}>{typeof student.coins === 'number' ? student.coins : (student.coins || 0)} <span style={{ fontSize: 14, fontWeight: 500, color: '#6b7280' }}>EduCoins</span></div>
+              <div style={{ marginTop: 10, fontSize: 36, fontWeight: 800 }}>{totalEduCoins} <span style={{ fontSize: 14, fontWeight: 500, color: '#6b7280' }}>EduCoins</span></div>
             </div>
             <div style={{ marginTop: 16 }}>
               <h4 style={{ margin: '8px 0', fontSize: 15 }}>Recent Transactions</h4>
@@ -1646,7 +1927,9 @@ const HomePage = () => {
                       <tr>
                         <th style={{ textAlign: 'left', padding: '6px 8px', fontSize: 13 }}>Date</th>
                         <th style={{ textAlign: 'left', padding: '6px 8px', fontSize: 13 }}>Items</th>
-                        <th style={{ textAlign: 'right', padding: '6px 8px', fontSize: 13 }}>Debit (−ED)</th>
+                        <th style={{ textAlign: 'right', padding: '6px 8px', fontSize: 13 }}>Spent (−ED)</th>
+                        <th style={{ textAlign: 'left', padding: '6px 8px', fontSize: 13 }}>Status</th>
+                        <th style={{ textAlign: 'right', padding: '6px 8px', fontSize: 13 }}>Balance</th>
                       </tr>
                     </thead>
                     <tbody>
@@ -1655,10 +1938,12 @@ const HomePage = () => {
                           <td style={{ padding: '8px' }}>{t.timestamp ? new Date(t.timestamp).toLocaleString() : ''}</td>
                           <td style={{ padding: '8px' }}>
                             {t.items && t.items.length > 0 
-                              ? t.items.map(it => `${it.quantity}x ${it.itemName}`).join(', ')
+                              ? t.items.map(it => `${it.quantity}x ${it.itemName || it.name}`).join(', ')
                               : t.description || 'Purchase'}
                           </td>
-                          <td style={{ padding: '8px', textAlign: 'right', fontWeight: 700, color: '#991b1b' }}>−{t.debitAmount} ED</td>
+                          <td style={{ padding: '8px', textAlign: 'right', fontWeight: 700, color: '#991b1b' }}>−{t.debitAmount || 0} ED</td>
+                          <td style={{ padding: '8px', textAlign: 'left' }}>{t.status ? t.status.toUpperCase() : 'UNKNOWN'}</td>
+                          <td style={{ padding: '8px', textAlign: 'right', color: '#374151' }}>{t.studentBalanceAfter !== undefined ? `${t.studentBalanceAfter} ED` : '-'}</td>
                         </tr>
                       ))}
                     </tbody>
@@ -1889,3 +2174,4 @@ function SendEducoinButton({ ev, student, onRequested }){
     </div>
   );
 }
+

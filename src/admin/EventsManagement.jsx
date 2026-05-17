@@ -140,7 +140,10 @@ export default function EventsManagement(){
                 </select>
                 :
                 <select value={approveData.minute} onChange={(e)=>setApproveData({...approveData, minute: e.target.value})}>
-                  {['00','05','10','15','20','25','30','35','40','45','50','55'].map(m => <option key={m} value={m}>{m}</option>)}
+                  {Array.from({ length: 60 }).map((_, idx) => {
+                    const m = String(idx).padStart(2, '0');
+                    return <option key={m} value={m}>{m}</option>;
+                  })}
                 </select>
                 <select value={approveData.ampm} onChange={(e)=>setApproveData({...approveData, ampm: e.target.value})}>
                   <option>AM</option>

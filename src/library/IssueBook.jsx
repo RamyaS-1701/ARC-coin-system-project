@@ -19,6 +19,8 @@ export default function IssueBook(){
   const [issuedSet, setIssuedSet] = useState(new Set());
   const [issuedList, setIssuedList] = useState([]);
   const [issuedDept, setIssuedDept] = useState('all');
+  const [manualStudentSearch, setManualStudentSearch] = useState('');
+  const [manualSearchResult, setManualSearchResult] = useState(null);
 
   useEffect(()=>{
     async function load(){
@@ -81,6 +83,33 @@ export default function IssueBook(){
     return Array.from(map.values());
   },[students]);
 
+  // Handle manual student ID search
+  async function handleManualStudentSearch() {
+    const studentId = (manualStudentSearch || '').trim();
+    if (!studentId) {
+      setManualSearchResult(null);
+      return;
+    }
+    
+    try {
+      const res = await fetch(`${API_BASE}/api/admin/student/${encodeURIComponent(studentId)}`);
+      if (!res.ok) {
+        setManualSearchResult({ error: 'Student not found' });
+        return;
+      }
+      const data = await res.json();
+      const student = Array.isArray(data) ? data[0] : data;
+      if (student) {
+        setManualSearchResult(student);
+      } else {
+        setManualSearchResult({ error: 'Student not found' });
+      }
+    } catch (err) {
+      console.error(err);
+      setManualSearchResult({ error: 'Error fetching student' });
+    }
+  }
+
   function openModalFor(student){
     setSelectedStudent(student);
     setSelectedBookId('');
@@ -108,6 +137,10 @@ export default function IssueBook(){
     if(!selectedStudent) return;
     setIssuing(true);
     try{
+      // Find the selected book to get its title
+      const selectedBook = books.find(b => String(b._id || b.id) === String(selectedBookId));
+      const bookTitle = selectedBook ? (selectedBook.title || selectedBook.name || '') : '';
+
       const payload = {
         // send the student's roll as studentId (preferred) so issued records are keyed by roll
         studentId: selectedStudent.roll || selectedStudent.rollNo || selectedStudent.roll_no || selectedStudent.registerNumber || selectedStudent.reg_no || selectedStudent._id || selectedStudent.studentId || selectedStudent.barcode || '',
@@ -118,6 +151,7 @@ export default function IssueBook(){
         semester: selectedStudent.semester || selectedStudent.sem || selectedStudent.sem_no || '',
         section: selectedStudent.section || selectedStudent.sectionName || '',
         bookId: selectedBookId,
+        bookTitle: bookTitle,
         issueDate: issueDate || new Date().toISOString(),
         returnDate: dueDate,
         edcoins: 0,
@@ -210,6 +244,46 @@ export default function IssueBook(){
             <div>Click a student to issue a book</div>
               <button className="btn-secondary" onClick={()=>navigate('/library')}>Back to Dashboard</button>
           </div>
+        </div>
+
+        {/* Manual Student ID Search */}
+        <div style={{ marginBottom: 20, padding: 16, background: '#f9fafb', borderRadius: 8, border: '1px solid #e5e7eb' }}>
+          <h3 style={{ margin: '0 0 12px 0', fontSize: 14, fontWeight: 600 }}>Quick Search: Enter Student ID</h3>
+          <div style={{ display: 'flex', gap: 8, marginBottom: 12 }}>
+            <input
+              type="text"
+              placeholder="Enter student roll/ID (e.g., 2201001)"
+              value={manualStudentSearch}
+              onChange={(e) => setManualStudentSearch(e.target.value)}
+              onKeyPress={(e) => e.key === 'Enter' && handleManualStudentSearch()}
+              style={{ padding: '10px 12px', border: '1px solid #d1d5db', borderRadius: 6, flex: 1 }}
+            />
+            <button
+              onClick={handleManualStudentSearch}
+              style={{ padding: '10px 16px', background: '#4f46e5', color: 'white', border: 'none', borderRadius: 6, cursor: 'pointer', fontWeight: 500 }}
+            >
+              Search
+            </button>
+          </div>
+          
+          {manualSearchResult && (
+            <div style={{ padding: 12, background: manualSearchResult.error ? '#fee2e2' : '#ecfdf5', borderRadius: 6, border: manualSearchResult.error ? '1px solid #fecaca' : '1px solid #a7f3d0' }}>
+              {manualSearchResult.error ? (
+                <div style={{ color: '#991b1b', fontSize: 14 }}>{manualSearchResult.error}</div>
+              ) : (
+                <div>
+                  <div style={{ fontWeight: 600, marginBottom: 8 }}>{manualSearchResult.name} ({manualSearchResult.roll})</div>
+                  <div style={{ fontSize: 13, color: '#4b5563', marginBottom: 8 }}>{manualSearchResult.department} - Sem {manualSearchResult.semester || 'N/A'}</div>
+                  <button
+                    onClick={() => openModalFor(manualSearchResult)}
+                    style={{ padding: '8px 16px', background: '#059669', color: 'white', border: 'none', borderRadius: 6, cursor: 'pointer', fontWeight: 500 }}
+                  >
+                    Issue Book to This Student
+                  </button>
+                </div>
+              )}
+            </div>
+          )}
         </div>
 
         {loading ? <div>Loading students and books…</div> : (

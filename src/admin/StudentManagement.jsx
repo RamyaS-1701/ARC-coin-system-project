@@ -1,10 +1,13 @@
 import React, { useState, useEffect } from "react";
-import { UserPlus, Users, X, Trash2 } from "lucide-react";
+import { UserPlus, Users, X, Trash2, Edit2 } from "lucide-react";
+import AdmissionDeposit from "./AdmissionDeposit";
 import "./StudentManagement.css";
 
 export default function StudentManagement() {
   const [students, setStudents] = useState([]);
+  const [statusFilter, setStatusFilter] = useState('active');
   const [showForm, setShowForm] = useState(false);
+  const [editingStudentId, setEditingStudentId] = useState(null); // Track which student is being edited
   const [formData, setFormData] = useState({
     name: "",
     roll: "",
@@ -13,31 +16,96 @@ export default function StudentManagement() {
     sem: "",
     imageUrl: "",
     email: "",
+    phone: "",
     coins: 50, // Default 50 coins
+    parentName: "", // Parent name
+    parentEmail: "", // Parent email
+    parentPhone: "", // Parent phone
+    parentDepositAmount: "", // Optional parent deposit for wallet
   });
+  const [calculatedWallet, setCalculatedWallet] = useState(0); // For UI preview
 
   const handleChange = (e) => {
-    setFormData({ ...formData, [e.target.name]: e.target.value });
+    const { name, value } = e.target;
+    setFormData({ ...formData, [name]: value });
+    
+    // Update calculated wallet balance when deposit amount changes
+    if (name === 'parentDepositAmount') {
+      const amount = parseFloat(value) || 0;
+      setCalculatedWallet(amount); // 1 INR = 1 EduCoin conversion
+    }
   };
 
-  const handleDelete = async (id) => {
-    if (!id) return;
-    const ok = window.confirm('Delete this student? This action cannot be undone.');
+  const handleDelete = async (student) => {
+    if (!student?._id) return;
+    const nextStatus = String(student.status || 'active').toLowerCase() === 'inactive' ? 'active' : 'inactive';
+    const ok = window.confirm(
+      nextStatus === 'inactive'
+        ? 'Mark this student as Inactive? Student and transaction records will be preserved.'
+        : 'Mark this student as Active?'
+    );
     if (!ok) return;
 
     try {
-      const res = await fetch(`/api/admin/student/${id}`, { method: 'DELETE' });
+      const res = await fetch(`/api/admin/student/${student._id}/status`, {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ status: nextStatus })
+      });
       const json = await res.json();
       if (json && json.success) {
         // refresh list
         fetchStudents();
       } else {
-        alert('Failed to delete student.');
+        alert('Failed to update student status.');
       }
     } catch (err) {
-      console.error('Delete error', err);
-      alert('Server error while deleting student.');
+      console.error('Status update error', err);
+      alert('Server error while updating student status.');
     }
+  };
+
+  const handleEdit = (student) => {
+    setEditingStudentId(student._id);
+    setFormData({
+      name: student.name || "",
+      roll: student.roll || "",
+      dept: student.dept || "",
+      section: student.section || "",
+      sem: student.sem || "",
+      imageUrl: student.imageUrl || "",
+      email: student.email || "",
+      phone: student.phone || "",
+      coins: student.coins || 50,
+      parentName: student.parentName || "",
+      parentEmail: student.parentEmail || "",
+      parentPhone: student.parentPhone || "",
+      parentDepositAmount: student.wallet_balance || "", // Pre-fill wallet balance as deposit
+    });
+    setCalculatedWallet(student.wallet_balance || 0);
+    setShowForm(true);
+  };
+
+  const closeForm = () => {
+    setShowForm(false);
+    setEditingStudentId(null);
+    setFormData({
+      name: "",
+      roll: "",
+      dept: "",
+      section: "",
+      sem: "",
+      imageUrl: "",
+      email: "",
+      phone: "",
+      coins: 50,
+      parentName: "",
+      parentEmail: "",
+      parentPhone: "",
+      parentDepositAmount: "",
+      status: 'active'
+    });
+    setCalculatedWallet(0);
   };
 
   // For option A: selecting images that already exist inside `src/assets`.
@@ -81,31 +149,51 @@ export default function StudentManagement() {
       return;
     }
 
-    const newStudent = {
+    // Validate parent deposit if provided
+    const depositAmount = formData.parentDepositAmount ? parseFloat(formData.parentDepositAmount) : 0;
+    const MIN_DEPOSIT = 500;
+    const MAX_DEPOSIT = 50000;
+
+    if (depositAmount > 0) {
+      if (depositAmount < MIN_DEPOSIT) {
+        alert(`Minimum deposit amount is ₹${MIN_DEPOSIT}`);
+        return;
+      }
+      if (depositAmount > MAX_DEPOSIT) {
+        alert(`Maximum deposit amount is ₹${MAX_DEPOSIT}`);
+        return;
+      }
+    }
+
+    const studentData = {
       ...formData,
-      coins: formData.coins ? parseInt(formData.coins) : 50,
+      coins: 50, // Always 50 initial coins
+      parentDepositAmount: depositAmount > 0 ? depositAmount : undefined, // Only send if > 0
     };
 
     // If admin didn't set a password, default it to the student's name so roll + name login works.
-    // This is a convenience for development; consider hashing passwords in production.
-    if (!newStudent.password) newStudent.password = newStudent.name;
+    if (!studentData.password) studentData.password = studentData.name;
 
     try {
-  const response = await fetch("/api/admin/student", {
-        method: "POST",
+      const url = editingStudentId ? `/api/admin/student/${editingStudentId}` : "/api/admin/student";
+      const method = editingStudentId ? "PUT" : "POST";
+      
+      const response = await fetch(url, {
+        method: method,
         headers: { "Content-Type": "application/json; charset=utf-8" },
-        body: JSON.stringify(newStudent),
+        body: JSON.stringify(studentData),
       });
+      
       const result = await response.json();
       if (result.success) {
-        // Fetch updated students list after adding
+        // Fetch updated students list
         fetchStudents();
-        setFormData({ name: "", roll: "", dept: "", section: "", sem: "", imageUrl: "", email: "", coins: 50 });
-        setShowForm(false);
+        closeForm();
+        alert(editingStudentId ? "Student updated successfully!" : "Student added successfully!");
       } else {
         // show server-provided message/details when available
-        console.error('Add student failed:', result);
-        const msg = result.message || 'Failed to add student to database.';
+        console.error('Operation failed:', result);
+        const msg = result.message || (editingStudentId ? 'Failed to update student.' : 'Failed to add student to database.');
         if (result.details) {
           // if details is an object of field errors, join into a readable string
           try {
@@ -127,7 +215,7 @@ export default function StudentManagement() {
 
   // Fetch all students from backend
   const fetchStudents = () => {
-    fetch("/api/admin/student", { method: "GET" })
+    fetch(`/api/admin/student?status=${encodeURIComponent(statusFilter)}`, { method: "GET" })
       .then((res) => res.json())
       .then((data) => {
         // The API returns an object: { success: true, students: [...] }
@@ -145,7 +233,11 @@ export default function StudentManagement() {
         }
 
         // handle older records that may still have `year` instead of `sem`
-        const normalized = list.map((s) => ({ ...s, sem: s.sem || s.year || "" }));
+        const normalized = list.map((s) => ({
+          ...s,
+          sem: s.sem || s.year || "",
+          status: String(s.status || 'active').toLowerCase()
+        }));
         setStudents(normalized);
       })
       .catch((err) => console.error("Error fetching students", err));
@@ -153,7 +245,7 @@ export default function StudentManagement() {
 
   useEffect(() => {
     fetchStudents();
-  }, []);
+  }, [statusFilter]);
 
   return (
     <div className="student-dashboard">
@@ -176,52 +268,99 @@ export default function StudentManagement() {
             Current Student Roster ({students.length})
           </h3>
 
+          <div className="student-status-filters">
+            <button
+              type="button"
+              className={`status-filter-btn ${statusFilter === 'active' ? 'active' : ''}`}
+              onClick={() => setStatusFilter('active')}
+            >
+              Active Students
+            </button>
+            <button
+              type="button"
+              className={`status-filter-btn ${statusFilter === 'inactive' ? 'active' : ''}`}
+              onClick={() => setStatusFilter('inactive')}
+            >
+              Inactive Students
+            </button>
+            <button
+              type="button"
+              className={`status-filter-btn ${statusFilter === 'all' ? 'active' : ''}`}
+              onClick={() => setStatusFilter('all')}
+            >
+              All Students
+            </button>
+          </div>
+
           <table className="student-table">
             <thead>
               <tr>
-                <th>PHOTO</th>
-                <th>NAME</th>
-                <th>ROLL NO</th>
-                <th>CLASS/DEPT</th>
-                <th>SECTION</th>
-                <th>SEM</th>
-                <th>EMAIL</th>
-                <th>EDUCOINS</th>
-                <th>ACTIONS</th>
+                <th className="col-photo">PHOTO</th>
+                <th className="col-name">NAME</th>
+                <th className="col-roll">ROLL NO</th>
+                <th className="col-dept">CLASS/DEPT</th>
+                <th className="col-section">SECTION</th>
+                <th className="col-sem">SEM</th>
+                <th className="col-email">EMAIL</th>
+                <th className="col-parent-name">PARENT NAME</th>
+                <th className="col-parent-phone">PARENT PHONE</th>
+                <th className="col-parent-email">PARENT EMAIL</th>
+                <th className="col-coins">EDUCOINS</th>
+                <th className="col-status">STATUS</th>
+                <th className="col-actions">ACTIONS</th>
               </tr>
             </thead>
             <tbody>
               {students.length === 0 ? (
                 <tr>
-                  <td colSpan="9" className="empty-msg">
+                  <td colSpan="13" className="empty-msg">
                     No student records found.
                   </td>
                 </tr>
               ) : (
                 students.map((s, i) => (
-                  <tr key={s._id || i}>
-                    <td>
+                  <tr key={s._id || i} className={s.status === 'inactive' ? 'student-row-inactive' : ''}>
+                    <td className="col-photo">
                       {s.imageUrl ? (
-                        <img src={s.imageUrl} alt={s.name} style={{ width: 40, height: 40, objectFit: 'cover', borderRadius: 6 }} />
+                        <img src={s.imageUrl} alt={s.name} style={{ width: 32, height: 32, objectFit: 'cover', borderRadius: 4 }} />
                       ) : (
-                        <div style={{ width: 40, height: 40, borderRadius: 6, background: '#f3f4f6', display: 'flex', alignItems: 'center', justifyContent: 'center', color: '#9ca3af' }}>-</div>
+                        <div style={{ width: 32, height: 32, borderRadius: 4, background: '#f3f4f6', display: 'flex', alignItems: 'center', justifyContent: 'center', color: '#9ca3af', fontSize: '0.75rem' }}>-</div>
                       )}
                     </td>
-                    <td>{s.name}</td>
-                    <td>{s.roll}</td>
-                    <td>{s.dept}</td>
-                    <td>{s.section || '-'}</td>
-                    <td>{s.sem}</td>
-                    <td>{s.email}</td>
-                    <td className="coins">{s.coins}</td>
-                    <td>
+                    <td className="col-name">
+                      <span className="mobile-label">NAME:</span> {s.name}
+                      {s.status === 'inactive' ? <span className="status-tag inactive">Inactive</span> : null}
+                    </td>
+                    <td className="col-roll"><span className="mobile-label">ROLL:</span> {s.roll}</td>
+                    <td className="col-dept"><span className="mobile-label">DEPT:</span> {s.dept}</td>
+                    <td className="col-section"><span className="mobile-label">SEC:</span> {s.section || '-'}</td>
+                    <td className="col-sem"><span className="mobile-label">SEM:</span> {s.sem}</td>
+                    <td className="col-email"><span className="mobile-label">EMAIL:</span> {s.email}</td>
+                    <td className="col-parent-name"><span className="mobile-label">PARENT:</span> {s.parentName || '-'}</td>
+                    <td className="col-parent-phone"><span className="mobile-label">PHONE:</span> {s.parentPhone || '-'}</td>
+                    <td className="col-parent-email"><span className="mobile-label">P-EMAIL:</span> {s.parentEmail || '-'}</td>
+                    <td className="col-coins"><span className="mobile-label">COINS:</span> <strong>{(s.coins || 0) + (s.wallet_balance || 0)}</strong></td>
+                    <td className="col-status">
+                      <span className={`status-tag ${s.status === 'inactive' ? 'inactive' : 'active'}`}>
+                        {s.status === 'inactive' ? 'Inactive' : 'Active'}
+                      </span>
+                    </td>
+                    <td className="col-actions" style={{ display: 'flex', gap: '4px', justifyContent: 'center' }}>
+                      <button
+                        className="edit-btn"
+                        onClick={() => handleEdit(s)}
+                        title="Edit student"
+                        aria-label={`Edit ${s.name}`}
+                      >
+                        <Edit2 size={14} />
+                      </button>
                       <button
                         className="delete-btn"
-                        onClick={() => handleDelete(s._id)}
-                        title="Delete student"
-                        aria-label={`Delete ${s.name}`}
+                        onClick={() => handleDelete(s)}
+                        title={s.status === 'inactive' ? 'Mark Active' : 'Mark Inactive'}
+                        aria-label={`${s.status === 'inactive' ? 'Mark Active' : 'Mark Inactive'} ${s.name}`}
                       >
-                        <Trash2 size={16} />
+                        <Trash2 size={14} />
                       </button>
                     </td>
                   </tr>
@@ -236,10 +375,10 @@ export default function StudentManagement() {
         <div className="modal-overlay">
           <div className="modal">
             <div className="modal-header">
-              <h3>Add New Student</h3>
+              <h3>{editingStudentId ? "Edit Student" : "Add New Student"}</h3>
               <button
                 className="close-btn"
-                onClick={() => setShowForm(false)}
+                onClick={() => closeForm()}
                 title="Close"
               >
                 <X size={20} />
@@ -331,6 +470,17 @@ export default function StudentManagement() {
                 required
               />
 
+              <label htmlFor="phone">Phone</label>
+              <input
+                id="phone"
+                name="phone"
+                type="tel"
+                autoComplete="tel"
+                value={formData.phone}
+                onChange={handleChange}
+                placeholder="Enter phone number"
+              />
+
               <label htmlFor="coins">EduCoins (default: 50)</label>
               <input
                 id="coins"
@@ -342,8 +492,68 @@ export default function StudentManagement() {
                 placeholder="Enter coins"
               />
 
-              <button type="submit" className="submit-btn" title="Save Student" aria-label="Save Student">
-                Save Student
+              {/* ═══════════════════════════════════════════════════════════ */}
+              {/* PARENT DETAILS SECTION */}
+              {/* ═══════════════════════════════════════════════════════════ */}
+              <div style={{ gridColumn: 'span 2', paddingTop: '12px' }}>
+                <hr style={{ border: 'none', borderTop: '2px solid #e5e7eb', margin: '0 0 16px 0' }} />
+                <h4 style={{ margin: '0 0 16px 0', color: '#0a2d56', fontSize: '16px' }}>Parent/Guardian Details</h4>
+              </div>
+
+              <label htmlFor="parentName">Parent/Guardian Name</label>
+              <input
+                id="parentName"
+                name="parentName"
+                type="text"
+                autoComplete="name"
+                value={formData.parentName}
+                onChange={handleChange}
+                placeholder="Enter parent name"
+              />
+
+              <label htmlFor="parentEmail">Parent Email</label>
+              <input
+                id="parentEmail"
+                name="parentEmail"
+                type="email"
+                autoComplete="email"
+                value={formData.parentEmail}
+                onChange={handleChange}
+                placeholder="Enter parent email"
+              />
+
+              <label htmlFor="parentPhone">Parent Phone</label>
+              <input
+                id="parentPhone"
+                name="parentPhone"
+                type="tel"
+                autoComplete="tel"
+                value={formData.parentPhone}
+                onChange={handleChange}
+                placeholder="Enter parent phone number"
+              />
+
+              {/* ═══════════════════════════════════════════════════════════ */}
+              {/* ADMISSION DEPOSIT SECTION (Enhanced Component) */}
+              {/* ═══════════════════════════════════════════════════════════ */}
+              <div style={{ gridColumn: 'span 2', paddingTop: '12px' }}>
+                <hr style={{ border: 'none', borderTop: '2px solid #e5e7eb', margin: '0 0 16px 0' }} />
+              </div>
+
+              <div style={{ gridColumn: 'span 2' }}>
+                <AdmissionDeposit
+                  studentName={formData.name}
+                  studentRoll={formData.roll}
+                  depositAmount={formData.parentDepositAmount}
+                  parentName={formData.parentName || ""}
+                  onDepositChange={(value) => setFormData(prev => ({ ...prev, parentDepositAmount: value }))}
+                  onParentNameChange={(value) => setFormData(prev => ({ ...prev, parentName: value }))}
+                  isProcessing={false}
+                />
+              </div>
+
+              <button type="submit" className="submit-btn" title={editingStudentId ? "Update Student" : "Save Student"} aria-label={editingStudentId ? "Update Student" : "Save Student"}>
+                {editingStudentId ? "Update Student" : "Save Student"}
               </button>
             </form>
           </div>
@@ -433,6 +643,22 @@ export default function StudentManagement() {
       }
     `}</style>
     <style>{`
+      /* edit button styling */
+      .edit-btn {
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+        gap: 6px;
+        padding: 6px;
+        border-radius: 6px;
+        border: 1px solid transparent;
+        background: transparent;
+        color: #3b82f6; /* blue */
+        cursor: pointer;
+      }
+
+      .edit-btn:hover { background: rgba(59,130,246,0.06); border-color: rgba(59,130,246,0.12); }
+
       /* delete button styling */
       .delete-btn {
         display: inline-flex;
